@@ -1,0 +1,638 @@
+/**
+ * Maestro Piano Tuner — Root Orchestrator (Strict DAG: no internal module imports app.js).
+ * WebAssembly (engine.wasm) handles all DSP & acoustic physics; JS orchestrates UI,
+ * SharedArrayBuffer Atomics.waitAsync synchronization, and IndexedDB CRM storage.
+ */
+import * as CRM from './crm.js';
+import { AcousticMath, TensionMath, InharmonicityMath, GraphMath, UiPhysics, Watchdog } from './math.js';
+import { $, sp, M, noteNames, handleTwoClickConfirm, showInfoToast, getRgb, showEngineAlert } from './utils.js';
+import { AppState, Globals, SettingsManager, Temperaments } from './state.js';
+import { syncSettingsToWasm, syncTensionToWasm, interpolateTensionMap, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth } from './wasm.js';
+import { spawnWorker, startSystem, stopAudio, tickMain, startDoorbellListener } from './audio.js';
+import { refreshCanvasElements, updateMaestroUI, drawGraph, drawInhGraph, updateChecklistUI, updateGuidedUI } from './render.js';
+import { StorageDB, StorageCache, syncChannel } from './storage.js';
+
+export {
+    StorageDB, StorageCache, syncChannel,
+    AcousticMath, TensionMath, InharmonicityMath, GraphMath, UiPhysics, Watchdog,
+    $, sp, noteNames, handleTwoClickConfirm, showInfoToast, showEngineAlert,
+    AppState, Globals, Temperaments, SettingsManager,
+    syncSettingsToWasm, syncTensionToWasm, interpolateTensionMap, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth
+};
+
+let autoAdvanceFrames = 0;
+
+const TIER_SEQUENCES = [
+    [],
+    [24, 36, 48, 60, 72, 84, 96, 108],
+    [24, 29, 36, 41, 48, 53, 60, 65, 72, 77, 84, 89, 96, 101, 108],
+    Array.from({ length: 88 }, (_, i) => i + 21)
+];
+
+let sessionSaveTimeout = null;
+function triggerShadowSave() {
+    if (sessionSaveTimeout) clearTimeout(sessionSaveTimeout);
+    sessionSaveTimeout = setTimeout(() => {
+        try {
+            StorageCache.set('activeSession', {
+                tensionMap: AppState.initialTensionMap,
+                currentTuning: AppState.currentTuning,
+                timestamp: Date.now()
+            });
+        } catch (e) {}
+    }, 1500);
+}
+
+const bindLongPress = () => {
+    const strobe = $('ph-strobe');
+    if (!strobe) return;
+    let timer;
+    const clearNote = () => {
+        if (!AppState.isGuidedMode) return;
+        const target = AppState.guidedTarget;
+        if (!AppState.confidenceBuckets) AppState.confidenceBuckets = new Float32Array(128);
+        AppState.confidenceBuckets[target] = 0;
+        delete AppState.initialTensionMap[target];
+        if (AppState.currentTuning) delete AppState.currentTuning[target];
+        syncMapToWasm();
+        triggerShadowSave();
+        if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate([50, 50, 50]);
+        showEngineAlert('CLEARED', `Measurements for ${noteNames[target % 12]} erased.`, true);
+        const ring = $('snr-fill');
+        if (ring) ring.style.stroke = 'var(--border)';
+    };
+    const start = (e) => { if (e.touches && e.touches.length > 1) return; timer = setTimeout(clearNote, 800); };
+    const cancel = () => { if (timer) clearTimeout(timer); };
+    strobe.addEventListener('touchstart', start, { passive: true });
+    strobe.addEventListener('touchend', cancel);
+    strobe.addEventListener('touchcancel', cancel);
+    strobe.addEventListener('mousedown', start);
+    strobe.addEventListener('mouseup', cancel);
+    strobe.addEventListener('mouseleave', cancel);
+};
+
+export function toggleAutoAdvance(e) {
+    if (e) sp(e);
+    AppState.isAutoAdvance = !AppState.isAutoAdvance;
+    const b = $('auto-advance-btn');
+    if (b) {
+        b.classList.toggle('active-frozen', AppState.isAutoAdvance);
+        b.innerText = AppState.isAutoAdvance ? 'AUTO-ADVANCE: ON' : 'AUTO-ADVANCE: OFF';
+    }
+    showInfoToast(AppState.isAutoAdvance ? 'HANDS-FREE MODE' : 'MANUAL MODE', AppState.isAutoAdvance ? 'App will jump to next note in map when stable.' : 'Tap arrows to navigate notes.', null, false);
+    saveSettings();
+}
+
+export function cycleSamplingTier(e) {
+    if (e) sp(e);
+    AppState.samplingTier = (AppState.samplingTier + 1) % 4;
+    const b = $('sampling-tier-btn');
+    if (b) {
+        const labels = ['MAP: OFF', 'MAP: C-ANCHORS', 'MAP: STRUCTURAL', 'MAP: HD (88)'];
+        b.innerText = labels[AppState.samplingTier];
+        b.classList.toggle('active-adv', AppState.samplingTier > 0);
+    }
+    saveSettings();
+}
+
+export function cycleStrobeGear(e) {
+    if (e) sp(e);
+    const gears = [1, 2, 4, 6];
+    const idx = gears.indexOf(AppState.strobeGear);
+    AppState.strobeGear = gears[(idx + 1) % gears.length];
+    const gb = $('gear-btn');
+    if (gb) gb.innerText = `GEAR: ${AppState.strobeGear}x`;
+    showInfoToast('STROBE ZOOM', `Visualizer now tracking partial ${AppState.strobeGear}`, null, false);
+    saveSettings();
+}
+
+export function cycleTemperament(e) {
+    if (e) sp(e);
+    AppState.temperamentIdx = (AppState.temperamentIdx + 1) % Temperaments.length;
+    const b = $('temperament-btn');
+    if (b) {
+        b.innerText = 'TEMP: ' + Temperaments[AppState.temperamentIdx].name;
+        b.classList.toggle('active-frozen', AppState.temperamentIdx > 0);
+    }
+    saveSettings();
+    Globals.forceGraphRedraw = true;
+}
+
+export function processPassiveLearningAndAdvance() {
+    if (!Globals.uiF32 || !Globals.uiI32) return;
+
+    const rawPitch = Globals.uiF32[0] || 0;
+    const confidence = Globals.uiF32[2] || 0;
+    const snr = Globals.uiF32[4] || 0;
+    const bVal = Globals.uiF32[5] || 0;
+    const startupFrames = Globals.uiI32[6] || 0;
+    const status = Globals.uiI32[7] || 0;
+
+    const tel = $('telemetry-overlay');
+    if (tel) {
+        if (Globals.activeSource && startupFrames > 0 && startupFrames < 60) {
+            const calibPct = Math.floor((startupFrames / 60) * 100);
+            tel.innerText = `[CALIBRATING ROOM NOISE: ${calibPct}%]`;
+            tel.style.display = 'block';
+            tel.style.color = '#ffcc00';
+        } else if (Globals.activeSource) {
+            const confPct = Math.min(100, Math.max(0, confidence * 10)).toFixed(0);
+            tel.innerText = `[TELEMETRY] PITCH: ${rawPitch.toFixed(1)}Hz | SNR: ${snr.toFixed(1)}dB | FIT: ${confPct}% | GEAR: ${AppState.strobeGear}x`;
+            tel.style.display = 'block';
+            tel.style.color = status > 0 ? 'var(--calibrated-notes, #00ff00)' : '#ffcc00';
+        } else {
+            tel.style.display = 'none';
+        }
+    }
+
+    const xrayCont = $('xray-container');
+    const xrayStatus = $('xray-status');
+    if (xrayCont && AppState.isAdvancedOpen) {
+        let maxSnr = 0;
+        for (let i = 0; i < 12; i++) {
+            const hSnr = Globals.uiF32[65550 + i * 4 + 2] || 0;
+            const bar = xrayCont.children[i];
+            if (bar) {
+                const h = Math.min(100, Math.max(0, hSnr * 2.5));
+                bar.style.height = `${h}%`;
+                bar.style.background = hSnr > 5 ? 'var(--spec-live)' : '#444';
+            }
+            if (hSnr > maxSnr) maxSnr = hSnr;
+        }
+        if (xrayStatus) {
+            if (status === 1) {
+                if (bVal === 0.0 && rawPitch > 10) xrayStatus.innerText = 'PURE TONE (B=0) - STRETCH BYPASSED';
+                else if (confidence < 3) xrayStatus.innerText = 'LOW CONFIDENCE - WAITING TO SETTLE...';
+                else if (maxSnr < 5.0) xrayStatus.innerText = 'REJECTED: LOW HARMONIC DENSITY';
+                else xrayStatus.innerText = 'CALCULATING INHARMONICITY...';
+            } else if (status === 2) {
+                xrayStatus.innerText = bVal === 0.0 ? 'REFERENCE FREQUENCY LOCKED (B=0)' : `STRING VERIFIED: B = ${bVal.toFixed(6)}`;
+            } else {
+                xrayStatus.innerText = 'AWAITING SIGNAL...';
+            }
+        }
+    }
+
+    if (!AppState.isGuidedMode) {
+        autoAdvanceFrames = 0;
+        return;
+    }
+
+    if (!AppState.confidenceBuckets) AppState.confidenceBuckets = new Float32Array(128);
+    const target = AppState.guidedTarget;
+    const targetDisp = $('target-display');
+    const ring = $('snr-fill');
+
+    if (AppState.confidenceBuckets[target] > 0) {
+        AppState.confidenceBuckets[target] = Math.max(0, AppState.confidenceBuckets[target] - 0.5);
+    }
+
+    if (status === 2 && rawPitch > 10.0) {
+        const tempOffset = Temperaments[AppState.temperamentIdx].offsets[target % 12];
+        const basePitch = AppState.referencePitch * Math.pow(2, (target - 69) / 12 + tempOffset / 1200);
+        const stretchCents = (Globals.uiF32[200 + target] || 0) * AppState.stretchMultiplier;
+        const finalTarget = basePitch * Math.pow(2, stretchCents / 1200);
+
+        let overpullCents = 0;
+        if (!AppState.currentTuning) AppState.currentTuning = {};
+
+        if (AppState.pitchRaiseState === 1 && snr > 5.0) {
+            AppState.currentTuning[target] = rawPitch;
+            const measCents = 1200 * Math.log2(rawPitch / finalTarget);
+            if (targetDisp) {
+                targetDisp.innerText = `MEASURED: ${measCents > 0 ? '+' : ''}${measCents.toFixed(1)}c`;
+                targetDisp.style.color = '#ffaa00';
+            }
+        } else if (AppState.pitchRaiseState === 2 && AppState.currentTuning[target]) {
+            const measPitch = AppState.currentTuning[target];
+            const measCents = 1200 * Math.log2(measPitch / finalTarget);
+            overpullCents = AcousticMath.calculateRawOverpull(measCents, target, AppState.maxOverpullLimit);
+            if (targetDisp) {
+                targetDisp.innerText = `OVERPULL: ${overpullCents > 0 ? '+' : ''}${overpullCents.toFixed(1)}c`;
+                targetDisp.style.color = 'var(--frozen)';
+            }
+        } else if (targetDisp) {
+            targetDisp.innerText = '';
+        }
+
+        const compensatedTarget = finalTarget * Math.pow(2, overpullCents / 1200);
+        const cents = 1200 * Math.log2(rawPitch / compensatedTarget);
+
+        if (Math.abs(cents) < 1.0 && snr > 3.0) {
+            let points = (confidence * snr) / 5.0;
+            if (rawPitch > 1000) points *= 3.0;
+            else if (rawPitch < 150) points *= 0.5;
+            AppState.confidenceBuckets[target] = Math.min(100, AppState.confidenceBuckets[target] + points + 0.5);
+        }
+
+        let isValidStrike = true;
+        const existingB = AppState.initialTensionMap[target];
+        if (existingB && existingB > 0.000001 && bVal > 0.0) {
+            const deviation = Math.abs(bVal - existingB) / existingB;
+            if (deviation > 0.25) {
+                isValidStrike = false;
+                if (xrayStatus && AppState.isAdvancedOpen) xrayStatus.innerText = 'REJECTED: INHARMONICITY JITTER (>25% DEVIATION)';
+            }
+        }
+
+        if (isValidStrike && bVal > 0.0000001 && bVal < 0.02 && AppState.confidenceBuckets[target] >= 100) {
+            AppState.initialTensionMap[target] = bVal;
+            syncMapToWasm();
+            triggerShadowSave();
+        }
+    }
+
+    if (ring) {
+        const pct = AppState.confidenceBuckets[target] / 100.0;
+        ring.style.strokeDashoffset = 1005.3 - 1005.3 * pct;
+
+        const noteDisp = $('note');
+        const centsDisp = $('cents-display');
+
+        if (bVal === 0.0 && status === 2) {
+            ring.style.stroke = '#00ccff';
+            if (noteDisp) noteDisp.style.color = '#00ccff';
+            if (centsDisp) centsDisp.style.color = '#00ccff';
+            autoAdvanceFrames = 0;
+        } else if (pct >= 1.0) {
+            ring.style.stroke = 'var(--calibrated-notes)';
+            if (noteDisp) noteDisp.style.color = 'var(--calibrated-notes)';
+            if (centsDisp) centsDisp.style.color = 'var(--calibrated-notes)';
+
+            if (AppState.isAutoAdvance) {
+                autoAdvanceFrames++;
+                if (autoAdvanceFrames > 15) {
+                    autoAdvanceFrames = 0;
+                    AppState.confidenceBuckets[target] = 0;
+                    if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate([30, 50, 30]);
+                    showEngineAlert('LOCKED', `Note ${noteNames[target % 12]} mapped.`);
+
+                    if (AppState.samplingTier > 0) {
+                        const seq = TIER_SEQUENCES[AppState.samplingTier];
+                        const currentIndex = seq.indexOf(target);
+                        if (currentIndex !== -1 && currentIndex < seq.length - 1) setGuidedNoteFromList(seq[currentIndex + 1]);
+                        else { showEngineAlert('MAP COMPLETE', 'All target notes sampled.'); toggleAutoAdvance(); }
+                    } else {
+                        shiftGuided(1);
+                    }
+                }
+            }
+        } else {
+            ring.style.stroke = 'var(--pulse-gold)';
+            if (noteDisp) noteDisp.style.color = '';
+            if (centsDisp) centsDisp.style.color = '';
+            autoAdvanceFrames = 0;
+        }
+    }
+}
+
+export function toggleTheme(e) {
+    sp(e);
+    if (typeof document === 'undefined') return;
+    document.body.classList.toggle('light-mode');
+    try { StorageCache.set('theme', document.body.classList.contains('light-mode') ? 'light' : 'dark'); } catch (E) {}
+    if (typeof window !== 'undefined' && window.updateColorCache) window.updateColorCache();
+}
+
+export function updateColorBtnUI(themeClass) {
+    const btn = $('color-btn');
+    if (!btn) return;
+    const tc = themeClass || StorageCache.get('colorTheme') || 'theme-purple';
+    if (tc === 'theme-green') btn.innerText = 'COLOR: GREEN';
+    else if (tc === 'theme-cyan') btn.innerText = 'COLOR: CYAN';
+    else btn.innerText = 'COLOR: PURP';
+}
+
+export function cycleColorTheme(e) {
+    sp(e);
+    if (typeof document === 'undefined') return;
+    const classes = ['theme-purple', 'theme-green', 'theme-cyan'];
+    const current = classes.find((c) => document.body.classList.contains(c)) || 'theme-purple';
+    const nextClass = classes[(classes.indexOf(current) + 1) % classes.length];
+    document.body.classList.remove(...classes);
+    if (nextClass !== 'theme-purple') document.body.classList.add(nextClass);
+    try { StorageCache.set('colorTheme', nextClass); } catch (E) {}
+    updateColorBtnUI(nextClass);
+    if (typeof window !== 'undefined' && window.updateColorCache) window.updateColorCache();
+}
+
+export function setGuidedNoteFromList(m) {
+    AppState.guidedTarget = Math.max(21, Math.min(108, m));
+    if (!AppState.isGuidedMode) {
+        AppState.isGuidedMode = true;
+        const b = $('guided-btn');
+        if (b) { b.classList.add('active-frozen'); b.innerText = 'GUIDED: ON'; }
+        const c = $('guided-controls');
+        if (c) c.style.display = 'flex';
+    }
+    updateGuidedUI();
+    if ($('list-overlay') && $('list-overlay').classList.contains('visible')) updateChecklistUI();
+    saveSettings();
+    Globals.forceGraphRedraw = true;
+}
+
+export function loadSettings() {
+    const s = SettingsManager.load(StorageCache.get('tunerSettings'));
+    const r = s.refPitch;
+    const refSl = $('refSlider');
+    if (refSl) { refSl.value = { 432: 0, 440: 1, 442: 2 }[r] ?? 1; const rv = $('refVal'); if (rv) rv.innerText = r + ' Hz'; }
+    AppState.referencePitch = r;
+    AppState.isFpsEnabled = s.fps;
+    if ($('fps-display')) $('fps-display').style.display = AppState.isFpsEnabled ? 'block' : 'none';
+    if ($('fps-btn')) { $('fps-btn').innerText = AppState.isFpsEnabled ? 'FPS: ON' : 'FPS: OFF'; $('fps-btn').classList.toggle('active-adv', AppState.isFpsEnabled); }
+    AppState.isAdvancedOpen = s.adv;
+    if ($('advanced-panel')) $('advanced-panel').style.display = AppState.isAdvancedOpen ? 'flex' : 'none';
+    if ($('toggle-advanced-btn')) $('toggle-advanced-btn').classList.toggle('active-adv', AppState.isAdvancedOpen);
+
+    AppState.isGuidedMode = s.guided;
+    AppState.guidedTarget = s.guidedNote;
+    AppState.isAutoAdvance = s.autoAdvance || false;
+    AppState.samplingTier = s.samplingTier || 0;
+    AppState.strobeGear = s.strobeGear || 1;
+    AppState.temperamentIdx = s.temperamentIdx || 0;
+
+    if ($('guided-btn')) { $('guided-btn').classList.toggle('active-frozen', AppState.isGuidedMode); $('guided-btn').innerText = AppState.isGuidedMode ? 'GUIDED: ON' : 'GUIDED: OFF'; }
+    if ($('guided-controls')) $('guided-controls').style.display = AppState.isGuidedMode ? 'flex' : 'none';
+    if (AppState.isGuidedMode) updateGuidedUI();
+
+    if ($('auto-advance-btn')) { $('auto-advance-btn').classList.toggle('active-frozen', AppState.isAutoAdvance); $('auto-advance-btn').innerText = AppState.isAutoAdvance ? 'AUTO-ADVANCE: ON' : 'AUTO-ADVANCE: OFF'; }
+    if ($('sampling-tier-btn')) { $('sampling-tier-btn').innerText = ['MAP: OFF', 'MAP: C-ANCHORS', 'MAP: STRUCTURAL', 'MAP: HD (88)'][AppState.samplingTier]; $('sampling-tier-btn').classList.toggle('active-adv', AppState.samplingTier > 0); }
+    if ($('gear-btn')) $('gear-btn').innerText = `GEAR: ${AppState.strobeGear}x`;
+    if ($('temperament-btn')) { $('temperament-btn').innerText = 'TEMP: ' + Temperaments[AppState.temperamentIdx].name; $('temperament-btn').classList.toggle('active-frozen', AppState.temperamentIdx > 0); }
+
+    AppState.displayConfidenceLimit = s.conf;
+    AppState.maxOverpullLimit = s.opLimit;
+    AppState.isPure12th = s.pure12;
+    AppState.stretchMultiplier = s.stretchMult;
+
+    ['gain', 'prom', 'clarity', 'subTol', 'bassSnr', 'strobe', 'grace', 'transThresh', 'trebleComp', 'envReset', 'nAtt', 'nRel', 'nHold', 'gAtt', 'gRel', 'conf', 'opLimit', 'stretchMult'].forEach((k, i) => {
+        const v = s[k];
+        const sl = $(`${k}Slider`);
+        if (sl) {
+            sl.value = v;
+            const sv = $(`${k}Val`);
+            if (sv) sv.innerText = (+v).toFixed([3, 2, 3, 2, 2, 3, 0, 1, 2, 1, 5, 4, 5, 3, 3, 0, 1, 2][i]) + ['x', ' dB', '', ' dB', ' dB', 'x', ' f', ' dB', 'x', ' s', '', '', '', '', '', ' f', ' c', 'x'][i];
+        }
+    });
+    if ($('pr-off')) updatePRUI();
+    updateColorBtnUI();
+    try { if (Globals.gainNode && $('gainSlider')) Globals.gainNode.gain.value = parseFloat($('gainSlider').value) || 1.0; } catch (e) {}
+    syncSettingsToWasm();
+}
+
+export function saveSettings() {
+    const getV = (id, fb) => { const el = $(id); return el ? +el.value : fb; };
+    const refSl = $('refSlider');
+    const r = refSl ? [432, 440, 442][+refSl.value] : AppState.referencePitch;
+
+    const s = {
+        gain: getV('gainSlider', 1.0),
+        prom: getV('promSlider', 12.0),
+        clarity: getV('claritySlider', 0.85),
+        subTol: getV('subTolSlider', 25.0),
+        bassSnr: getV('bassSnrSlider', 10.0),
+        strobe: getV('strobeSlider', 1.0),
+        grace: getV('graceSlider', 30),
+        transThresh: getV('transThreshSlider', 15.0),
+        trebleComp: getV('trebleCompSlider', 0.25),
+        envReset: getV('envResetSlider', 6.0),
+        refPitch: r,
+        nAtt: getV('nAttSlider', 0.001),
+        nRel: getV('nRelSlider', 0.02),
+        nHold: getV('nHoldSlider', 0.0005),
+        gAtt: getV('gAttSlider', 0.02),
+        gRel: getV('gRelSlider', 0.15),
+        conf: getV('confSlider', 3),
+        opLimit: getV('opLimitSlider', 25.0),
+        stretchMult: getV('stretchMultSlider', 1.0),
+        fps: AppState.isFpsEnabled,
+        adv: AppState.isAdvancedOpen,
+        guided: AppState.isGuidedMode,
+        guidedNote: AppState.guidedTarget,
+        pure12: AppState.isPure12th,
+        autoAdvance: AppState.isAutoAdvance,
+        samplingTier: AppState.samplingTier,
+        strobeGear: AppState.strobeGear,
+        temperamentIdx: AppState.temperamentIdx
+    };
+    StorageCache.set('tunerSettings', s);
+    AppState.referencePitch = r;
+    AppState.displayConfidenceLimit = s.conf;
+    AppState.maxOverpullLimit = s.opLimit;
+    AppState.stretchMultiplier = s.stretchMult;
+    try { if (Globals.gainNode) Globals.gainNode.gain.value = s.gain || 1.0; } catch (e) {}
+    syncSettingsToWasm();
+    syncStretchToWasm();
+}
+
+export async function initApp() {
+    await StorageCache.init();
+    const activeSession = StorageCache.get('activeSession');
+    if (activeSession && activeSession.tensionMap) {
+        const ageHours = (Date.now() - activeSession.timestamp) / (1000 * 60 * 60);
+        if (ageHours < 24) {
+            AppState.initialTensionMap = activeSession.tensionMap || {};
+            AppState.currentTuning = activeSession.currentTuning || {};
+            showInfoToast('SESSION RESTORED', 'Recovered previous tuning session.', null, false);
+        }
+    }
+
+    if (typeof document !== 'undefined') {
+        const t = StorageCache.get('theme');
+        if (t === 'light') document.body.classList.add('light-mode');
+        const c = StorageCache.get('colorTheme');
+        if (c) document.body.classList.add(c);
+    }
+
+    const svCal = StorageCache.get('calibratedNotes');
+    if (svCal && Object.keys(AppState.initialTensionMap).length === 0) Object.assign(AppState.calibratedNotes, svCal);
+
+    await CRM.initCRM();
+    refreshCanvasElements();
+    syncStretchToWasm();
+    interpolateTensionMap();
+    syncMapToWasm();
+    drawGraph();
+    loadSettings();
+    bindLongPress();
+}
+
+export function closeOverlay(id) {
+    const el = $(id);
+    if (el) el.classList.remove('visible');
+}
+
+export function closeAllOverlays(except) {
+    ['inh-overlay', 'list-overlay', 'library-overlay'].forEach((id) => {
+        if (id !== except) closeOverlay(id);
+    });
+    const menu = $('dropdown-menu');
+    if (menu) menu.classList.remove('show');
+}
+
+export function toggleMenu(e) { sp(e); const m = $('dropdown-menu'); if (m) m.classList.toggle('show'); }
+export function toggleInhGraph(e) { sp(e); const o = $('inh-overlay'); if (!o) return; if (o.classList.contains('visible')) o.classList.remove('visible'); else { closeAllOverlays('inh-overlay'); o.classList.add('visible'); drawInhGraph(); } }
+export function toggleList(e) { sp(e); const o = $('list-overlay'); if (!o) return; if (o.classList.contains('visible')) o.classList.remove('visible'); else { closeAllOverlays('list-overlay'); o.classList.add('visible'); updateChecklistUI(); } }
+
+export function toggleFps(e) {
+    sp(e);
+    AppState.isFpsEnabled = !AppState.isFpsEnabled;
+    if ($('fps-display')) $('fps-display').style.display = AppState.isFpsEnabled ? 'block' : 'none';
+    if ($('fps-btn')) { $('fps-btn').innerText = AppState.isFpsEnabled ? 'FPS: ON' : 'FPS: OFF'; $('fps-btn').classList.toggle('active-adv', AppState.isFpsEnabled); }
+    saveSettings();
+}
+
+export function toggleAdvanced(e) {
+    sp(e);
+    AppState.isAdvancedOpen = !AppState.isAdvancedOpen;
+    if ($('advanced-panel')) $('advanced-panel').style.display = AppState.isAdvancedOpen ? 'flex' : 'none';
+    if ($('toggle-advanced-btn')) $('toggle-advanced-btn').classList.toggle('active-adv', AppState.isAdvancedOpen);
+    saveSettings();
+    Globals.forceLayoutUpdate = true;
+    Globals.forceGraphRedraw = true;
+}
+
+export function setPitchRaise(e, state) {
+    if (typeof e === 'number') { state = e; e = null; }
+    sp(e);
+    if (AppState.pitchRaiseState === state) return;
+    AppState.pitchRaiseState = state;
+    updatePRUI();
+    syncSettingsToWasm();
+    syncTensionToWasm();
+    Globals.forceGraphRedraw = true;
+}
+
+function updatePRUI() {
+    if (!$('pr-off')) return;
+    $('pr-off').classList.toggle('active', AppState.pitchRaiseState === 0);
+    $('pr-meas').classList.toggle('active', AppState.pitchRaiseState === 1);
+    $('pr-app').classList.toggle('active', AppState.pitchRaiseState === 2);
+}
+
+export function toggleGuided(e) {
+    sp(e);
+    AppState.isGuidedMode = !AppState.isGuidedMode;
+    if ($('guided-btn')) { $('guided-btn').classList.toggle('active-frozen', AppState.isGuidedMode); $('guided-btn').innerText = AppState.isGuidedMode ? 'GUIDED: ON' : 'GUIDED: OFF'; }
+    if ($('guided-controls')) $('guided-controls').style.display = AppState.isGuidedMode ? 'flex' : 'none';
+    if (AppState.isGuidedMode) updateGuidedUI();
+    saveSettings();
+}
+
+export function shiftGuided(dir) {
+    const target = AppState.guidedTarget + (dir || 0);
+    if (target > 108) {
+        showEngineAlert('TUNING COMPLETE', 'End of piano reached.');
+        AppState.isGuidedMode = false;
+        return;
+    }
+    AppState.guidedTarget = Math.max(21, Math.min(108, target));
+    updateGuidedUI();
+    saveSettings();
+    Globals.forceGraphRedraw = true;
+}
+
+export function clearAll(e) {
+    sp(e);
+    const b = $('clear-all-btn');
+    handleTwoClickConfirm(b, 'SURE?', 'CLEAR ALL (NEW PIANO)', () => {
+        AppState.calibratedNotes = {};
+        AppState.initialTensionMap = {};
+        AppState.currentTuning = {};
+        AppState.fullTensionMap = new Float32Array(128);
+        AppState.isGuidedMode = false;
+        AppState.guidedTarget = 60;
+        StorageCache.remove('calibratedNotes');
+        StorageCache.remove('tensionMap');
+        StorageCache.remove('activeSession');
+        syncStretchToWasm();
+        syncMapToWasm();
+        Globals.forceGraphRedraw = true;
+    });
+}
+
+export function quickSave(e) {
+    sp(e);
+    CRM.saveToLibrary('quick');
+}
+
+export function resetDefaults(e) {
+    sp(e);
+    handleTwoClickConfirm(e ? e.target : null, 'SURE?', 'RESET DEFAULTS', () => {
+        const wf = { isGuided: AppState.isGuidedMode, guidedTarget: AppState.guidedTarget, prState: AppState.pitchRaiseState };
+        StorageCache.remove('tunerSettings');
+        loadSettings();
+        AppState.isGuidedMode = wf.isGuided;
+        AppState.guidedTarget = wf.guidedTarget;
+        AppState.pitchRaiseState = wf.prState;
+        saveSettings();
+    });
+}
+
+export const __TEST_API__ = {
+    initApp, AcousticMath, TensionMath, InharmonicityMath, GraphMath, SettingsManager, UiPhysics, Watchdog,
+    interpolateTensionMap, syncStretchToWasm, drawInhGraph, updateChecklistUI, updateGuidedUI,
+    saveSettings, loadSettings, syncSettingsToWasm, stopAudio, quickSave, handleTwoClickConfirm,
+    showInfoToast, showEngineAlert, drawGraph, tickMain, startDoorbellListener, verifyMemoryHealth,
+    updateLayout: () => { Globals.forceLayoutUpdate = true; tickMain(performance.now()); },
+    syncTensionToWasm, updateMaestroUI, refreshCanvasElements,
+    get StorageDB() { return StorageDB; },
+    get StorageCache() { return StorageCache; },
+    setGuidedNoteFromList,
+    get syncChannel() { return syncChannel; },
+    toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided, clearAll, resetDefaults,
+    toggleFps, toggleAdvanced, toggleMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
+    toggleAutoAdvance, cycleSamplingTier, processPassiveLearningAndAdvance, syncMapToWasm, cycleStrobeGear, cycleTemperament,
+    get isWorkerReady() { return Globals.isWorkerReady; }, set isWorkerReady(v) { Globals.isWorkerReady = v; },
+    get uiI32() { return Globals.uiI32; }, set uiI32(v) { Globals.uiI32 = v; },
+    get uiF32() { return Globals.uiF32; }, set uiF32(v) { Globals.uiF32 = v; },
+    get uiSab() { return Globals.uiSab; }, set uiSab(v) { Globals.uiSab = v; },
+    get forceGraphRedraw() { return Globals.forceGraphRedraw; }, set forceGraphRedraw(v) { Globals.forceGraphRedraw = v; },
+    get workerFramesCompleted() { return Globals.workerFramesCompleted; }, set workerFramesCompleted(v) { Globals.workerFramesCompleted = v; },
+    __resetInternalState: async () => {
+        stopAudio();
+        Globals.lastUiFrame = -1;
+        Globals.lastCurveVersion = -1;
+        Globals.workerFramesCompleted = 0;
+        Globals.workerWatchdogTime = performance.now();
+        await StorageCache.clear();
+        StorageDB.dbPromise = null;
+        StorageDB._activeDbName = null;
+        StorageDB._dbNameOverride = null;
+    }
+};
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    window.updateColorCache = () => {
+        const s = getComputedStyle(document.body);
+        Globals.cachedColors.bg = s.getPropertyValue('--bg').trim() || '#121212';
+        Globals.cachedColors.border = s.getPropertyValue('--border').trim() || '#333333';
+        Globals.cachedColors.calibratedNotes = s.getPropertyValue('--calibrated-notes').trim() || '#00ff00';
+        Globals.cachedColors.active = s.getPropertyValue('--active').trim() || '#00ccff';
+        Globals.cachedColors.pulseGold = s.getPropertyValue('--pulse-gold').trim() || '#ffcc00';
+        syncSettingsToWasm();
+        Globals.forceGraphRedraw = true;
+    };
+
+    Object.assign(window, {
+        toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided,
+        clearAll, quickSave, resetDefaults, toggleFps, toggleAdvanced, toggleMenu,
+        closeOverlay, closeAllOverlays, toggleInhGraph, toggleList, toggleAutoAdvance,
+        cycleSamplingTier, cycleStrobeGear, cycleTemperament, setGuidedNoteFromList
+    });
+
+    if (!window.__TEST_MODE__) {
+        const boot = () => initApp().catch((err) => showInfoToast('BOOT ERROR', err.message, 4000, true));
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+        else boot();
+
+        const startHandler = async (e) => {
+            if (e && e.target && e.target.closest && e.target.closest('button, a, input, select, .overlay, .dropdown-content')) return;
+            if (Globals.activeSource || Globals.isInitializing) return;
+            const tp = $('tap-prompt');
+            if (tp) tp.style.display = 'none';
+            await startSystem(processPassiveLearningAndAdvance);
+        };
+        window.addEventListener('click', startHandler);
+    }
+}

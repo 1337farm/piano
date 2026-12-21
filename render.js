@@ -1,0 +1,169 @@
+// Layer 2 module: Canvas / Strobe / Graph rendering (strictly no app.js import)
+// Preserves Dan's organic 0.11344 needle easing physics.
+import { AppState, Globals } from './state.js';
+import { GraphMath, UiPhysics } from './math.js';
+import { $, midiToName } from './utils.js';
+
+let strobeCanvas = null;
+let strobeCtx = null;
+
+export function refreshCanvasElements() {
+    if (typeof document === 'undefined') return;
+    Globals.sCanvas = $('stretch-canvas');
+    if (Globals.sCanvas && Globals.sCanvas.getContext) Globals.sCtx = Globals.sCanvas.getContext('2d');
+    strobeCanvas = $('strobe-canvas');
+    if (strobeCanvas && strobeCanvas.getContext) strobeCtx = strobeCanvas.getContext('2d');
+}
+
+export function updateMaestroUI() {
+    if (!Globals.uiF32 || !Globals.uiI32) return;
+    const pitch = Globals.uiF32[0] || 0;
+    const cents = Globals.uiF32[1] || 0;
+    const midi = Globals.uiI32[3] || 0;
+    const status = Globals.uiI32[7] || 0;
+    const pllRe = Globals.uiF32[8] || 1;
+    const pllIm = Globals.uiF32[9] || 0;
+
+    // Organic 0.11344 needle easing
+    if (status > 0 && pitch > 10) {
+        Globals.needleCents = UiPhysics.stepNeedle(Globals.needleCents, cents);
+    } else {
+        Globals.needleCents = UiPhysics.stepNeedle(Globals.needleCents, 0);
+    }
+
+    const noteEl = $('note');
+    const centsEl = $('cents-display');
+    const freqEl = $('freq-display');
+    if (noteEl) noteEl.innerText = status > 0 && midi >= 21 ? midiToName(midi) : '--';
+    if (centsEl) {
+        const c = Globals.needleCents;
+        centsEl.innerText = status > 0 ? `${c >= 0 ? '+' : ''}${c.toFixed(1)} c` : '0.0 c';
+    }
+    if (freqEl) freqEl.innerText = status > 0 && pitch > 10 ? `${pitch.toFixed(2)} Hz` : '---.-- Hz';
+
+    drawStrobe(status, Globals.needleCents, pllRe, pllIm);
+}
+
+function drawStrobe(status, cents, pllRe, pllIm) {
+    if (!strobeCtx || !strobeCanvas) return;
+    const w = strobeCanvas.width;
+    const h = strobeCanvas.height;
+    const cx = w / 2;
+    const cy = h / 2;
+    const r = Math.min(cx, cy) - 14;
+
+    strobeCtx.clearRect(0, 0, w, h);
+
+    // Outer track
+    strobeCtx.strokeStyle = Globals.cachedColors.border;
+    strobeCtx.lineWidth = 6;
+    strobeCtx.beginPath();
+    strobeCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    strobeCtx.stroke();
+
+    // Software PLL rotating strobe segments (scaled by strobeGear)
+    const segments = 12 * (AppState.strobeGear || 1);
+    const phase = Math.atan2(pllIm, pllRe);
+    if (status > 0) {
+        Globals.strobePhase = (Globals.strobePhase + cents * 0.008 * (AppState.strobeGear || 1)) % (Math.PI * 2);
+        const angleBase = Globals.strobePhase + phase * 0.25;
+        strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.active;
+        strobeCtx.lineWidth = 8;
+        const arcStep = (Math.PI * 2) / segments;
+        for (let i = 0; i < segments; i++) {
+            const a0 = angleBase + i * arcStep;
+            strobeCtx.beginPath();
+            strobeCtx.arc(cx, cy, r - 12, a0, a0 + arcStep * 0.45);
+            strobeCtx.stroke();
+        }
+    }
+
+    // Center deviation needle (-50c .. +50c mapped to -60° .. +60°)
+    const clamped = Math.max(-50, Math.min(50, cents));
+    const needleAngle = -Math.PI / 2 + (clamped / 50) * (Math.PI / 3);
+    strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.pulseGold;
+    strobeCtx.lineWidth = 3;
+    strobeCtx.beginPath();
+    strobeCtx.moveTo(cx, cy);
+    strobeCtx.lineTo(cx + Math.cos(needleAngle) * (r - 22), cy + Math.sin(needleAngle) * (r - 22));
+    strobeCtx.stroke();
+}
+
+export function drawGraph() {
+    const ctx = Globals.sCtx;
+    const canvas = Globals.sCanvas;
+    if (!ctx || !canvas) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Zero line
+    ctx.strokeStyle = Globals.cachedColors.zeroLine;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+
+    const stretchSlice = [];
+    for (let m = 21; m <= 108; m++) {
+        stretchSlice.push(Globals.uiF32 ? (Globals.uiF32[200 + m] || 0) : 0);
+    }
+    const maxCents = GraphMath.getMaxCents(stretchSlice, 30);
+
+    ctx.strokeStyle = Globals.cachedColors.spline;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < 88; i++) {
+        const x = (i / 87) * w;
+        const y = GraphMath.centsToY(stretchSlice[i], h, maxCents);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    Globals.forceGraphRedraw = false;
+}
+
+export function drawInhGraph() {
+    const c = $('inh-canvas');
+    if (!c || !c.getContext) return;
+    const ctx = c.getContext('2d');
+    const w = c.width;
+    const h = c.height;
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.strokeStyle = Globals.cachedColors.active;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let m = 21; m <= 108; m++) {
+        const b = AppState.fullTensionMap[m] || 0.00018;
+        const x = ((m - 21) / 87) * w;
+        const logNorm = Math.max(0, Math.min(1, (Math.log10(Math.max(b, 1e-6)) + 5) / 3));
+        const y = h - logNorm * (h - 20) - 10;
+        if (m === 21) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+}
+
+export function updateGuidedUI() {
+    const lbl = $('guided-note-label');
+    if (lbl) lbl.innerText = midiToName(AppState.guidedTarget);
+}
+
+export function updateChecklistUI() {
+    const list = $('checklist-grid');
+    if (!list) return;
+    list.innerHTML = '';
+    for (let m = 21; m <= 108; m++) {
+        const btn = document.createElement('button');
+        const mapped = AppState.initialTensionMap && AppState.initialTensionMap[m] > 0;
+        const isTarget = AppState.isGuidedMode && AppState.guidedTarget === m;
+        btn.className = `key-chip ${mapped ? 'mapped' : ''} ${isTarget ? 'active-target' : ''}`;
+        btn.innerText = midiToName(m);
+        btn.onclick = () => {
+            if (typeof window !== 'undefined' && window.setGuidedNoteFromList) window.setGuidedNoteFromList(m);
+        };
+        list.appendChild(btn);
+    }
+}

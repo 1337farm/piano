@@ -1,0 +1,50 @@
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = process.env.PORT ? Number(process.env.PORT) : 8080;
+
+const MIME_TYPES = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.wasm': 'application/wasm',
+    '.wat': 'text/plain; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml'
+};
+
+const server = http.createServer((req, res) => {
+    const urlPath = (req.url || '/').split('?')[0];
+    const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+    const resolved = path.resolve(__dirname, rel);
+
+    // Prevent directory traversal
+    if (!resolved.startsWith(__dirname)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        return res.end('Forbidden');
+    }
+
+    fs.readFile(resolved, (err, content) => {
+        if (err) {
+            res.writeHead(err.code === 'ENOENT' ? 404 : 500, { 'Content-Type': 'text/plain' });
+            return res.end(err.code === 'ENOENT' ? '404 Not Found' : `Server Error: ${err.code}`);
+        }
+        const ext = path.extname(resolved).toLowerCase();
+        res.writeHead(200, {
+            'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'Cross-Origin-Resource-Policy': 'cross-origin',
+            'Cache-Control': 'no-cache, no-store, must-revalidate'
+        });
+        res.end(content);
+    });
+});
+
+server.listen(PORT, () => {
+    console.log(`Maestro Piano Tuner running at http://localhost:${PORT}/ (Cross-Origin Isolated: COOP/COEP enabled)`);
+});

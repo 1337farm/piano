@@ -1,0 +1,460 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT = path.resolve(__dirname, '..');
+
+let passed = 0;
+let failed = 0;
+
+async function test(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log(`  [PASS] ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  [FAIL] ${name}`);
+    console.error(`         ${err.stack || err.message}`);
+  }
+}
+
+console.log('=== Maestro Piano Tuner — Automated Verification Suite ===\n');
+
+// ---------------------------------------------------------------------------
+// 1. WASM Core, Memory Layout, Health Check & DSP Physics
+// ---------------------------------------------------------------------------
+console.log('1. WebAssembly DSP Engine (engine.wasm)');
+
+const wasmBytes = await fs.readFile(path.join(ROOT, 'engine.wasm'));
+const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+const wasm = instance.exports;
+const mem = wasm.memory;
+
+await test('build version is 201 and init() succeeds', () => {
+  assert.equal(wasm.get_build_version(), 201);
+  wasm.init();
+  wasm.set_sample_rate(44100.0);
+  wasm.set_ref_pitch(440.0);
+});
+
+await test('pointer alignment and non-overlapping memory layout', () => {
+  const ptrs = [
+    ['unroll', wasm.get_ptr_unroll()],
+    ['fft_mag', wasm.get_ptr_fft_mag()],
+    ['noise', wasm.get_ptr_noise()],
+    ['stats', wasm.get_ptr_stats()],
+    ['harmonics', wasm.get_ptr_harmonics()],
+    ['stretch', wasm.get_ptr_stretch()],
+    ['ring_buf', wasm.get_ptr_ring_buf()],
+    ['health', wasm.get_ptr_health()],
+    ['canary', wasm.get_ptr_canary()],
+  ];
+  for (const [label, ptr] of ptrs) {
+    assert.ok(ptr > 0, `${label} pointer must be > 0`);
+    assert.equal(ptr % 4, 0, `${label} pointer must be 4-byte aligned`);
+  }
+  const unique = new Set(ptrs.map(([, p]) => p));
+  assert.equal(unique.size, ptrs.length, 'all buffer pointers must be distinct');
+});
+
+await test('noise floor initialized to -150 dB and Hann/trig tables bounded', () => {
+  const noise = new Float32Array(mem.buffer, wasm.get_ptr_noise(), 16384);
+  assert.equal(noise[0], -150.0);
+  assert.equal(noise[1000], -150.0);
+  assert.equal(noise[16383], -150.0);
+
+  const hann = new Float32Array(mem.buffer, wasm.get_ptr_hann(), 32768);
+  assert.ok(Math.abs(hann[0]) < 1e-5, 'Hann[0] ~ 0');
+  assert.ok(Math.abs(hann[16384] - 1.0) < 1e-4, 'Hann[N/2] ~ 1');
+  assert.ok(Math.abs(hann[32767]) < 1e-4, 'Hann[N-1] ~ 0');
+
+  const sinT = new Float32Array(mem.buffer, wasm.get_ptr_sin(), 16384);
+  const cosT = new Float32Array(mem.buffer, wasm.get_ptr_cos(), 16384);
+  for (let i = 0; i < 16384; i += 511) {
+    assert.ok(sinT[i] >= -1.0001 && sinT[i] <= 1.0001);
+    assert.ok(cosT[i] >= -1.0001 && cosT[i] <= 1.0001);
+  }
+});
+
+await test('canary 0xDEADBEEF integrity and health_check() * 2.0 round-trip', () => {
+  const canaryView = new Uint32Array(mem.buffer, wasm.get_ptr_canary(), 1);
+  assert.equal(canaryView[0], 0xDEADBEEF);
+
+  const healthView = new Float32Array(mem.buffer, wasm.get_ptr_health(), 2);
+  healthView[0] = 123.45;
+  const ok = wasm.health_check();
+  assert.equal(ok, 1, 'health_check() should return 1 when canary is intact');
+  assert.ok(Math.abs(healthView[1] - 246.9) < 1e-3, `expected 246.9, got ${healthView[1]}`);
+});
+
+await test('prepare_frame() handles ring buffer wrap-around without corruption', () => {
+  const ring = new Float32Array(mem.buffer, wasm.get_ptr_ring_buf(), 65536);
+  for (let i = 0; i < 65536; i++) ring[i] = Math.sin(i * 0.01);
+  // Head at 1000 forces wrap across the 65536 boundary when reading 32768 samples
+  wasm.prepare_frame(1000);
+  const unroll = new Float32Array(mem.buffer, wasm.get_ptr_unroll(), 32768);
+  assert.ok(Number.isFinite(unroll[0]) && Number.isFinite(unroll[32767]));
+});
+
+await test('zero-buffer and NaN/Infinity/subnormal input scrubbing produces finite stats', () => {
+  const ring = new Float32Array(mem.buffer, wasm.get_ptr_ring_buf(), 65536);
+  ring.fill(0);
+  wasm.process_audio(32768);
+  const stats = new Float32Array(mem.buffer, wasm.get_ptr_stats(), 12);
+  for (let i = 0; i < 12; i++) {
+    assert.ok(Number.isFinite(stats[i]), `zero-buffer stats[${i}] must be finite`);
+  }
+
+  // Inject NaN, Infinity, -Infinity, and subnormals
+  for (let i = 0; i < 32768; i++) {
+    if (i % 7 === 0) ring[i] = Number.NaN;
+    else if (i % 7 === 1) ring[i] = Number.POSITIVE_INFINITY;
+    else if (i % 7 === 2) ring[i] = Number.NEGATIVE_INFINITY;
+    else if (i % 7 === 3) ring[i] = 1e-42;
+    else ring[i] = Math.sin(i * 0.37) * 5.0;
+  }
+  wasm.process_audio(32768);
+  for (let i = 0; i < 12; i++) {
+    assert.ok(Number.isFinite(stats[i]), `chaotic-buffer stats[${i}] must be finite`);
+  }
+  const canaryView = new Uint32Array(mem.buffer, wasm.get_ptr_canary(), 1);
+  assert.equal(canaryView[0], 0xDEADBEEF, 'canary must remain intact after chaotic input');
+});
+
+function feedSineAndProcess(freq, targetMidi, sampleRate = 44100.0, harmonics = null) {
+  wasm.init();
+  wasm.set_sample_rate(sampleRate);
+  wasm.set_ref_pitch(440.0);
+  wasm.set_noise_params(0.0, 0.0, 0.0, 0.0, 0.0); // disable adaptive noise floor for clean synthetic test
+  const ring = new Float32Array(mem.buffer, wasm.get_ptr_ring_buf(), 65536);
+  ring.fill(0);
+  for (let i = 0; i < 32768; i++) {
+    const t = i / sampleRate;
+    let v = 0;
+    if (!harmonics) {
+      v = 0.8 * Math.sin(2 * Math.PI * freq * t);
+    } else {
+      for (const [n, amp, b] of harmonics) {
+        const fn = n * freq * Math.sqrt(1 + b * n * n);
+        v += amp * Math.sin(2 * Math.PI * fn * t);
+      }
+    }
+    ring[i] = v;
+  }
+  // Run 2 frames so trackers settle
+  wasm.process_audio(32768);
+  wasm.process_audio(32768);
+  const statsF32 = new Float32Array(mem.buffer, wasm.get_ptr_stats(), 12);
+  const statsI32 = new Int32Array(mem.buffer, wasm.get_ptr_stats(), 12);
+  return {
+    pitch: statsF32[0],
+    cents: statsF32[1],
+    confidence: statsF32[2],
+    midi: statsI32[3],
+    snr: statsF32[4],
+    bVal: statsF32[5],
+  };
+}
+
+await test('pure sine pitch lock across piano range + Singular Harmonic Fallback (B == 0.0)', () => {
+  const cases = [
+    ['A0', 27.5, 21],
+    ['A1', 55.0, 33],
+    ['C2', 65.406, 36],
+    ['A2', 110.0, 45],
+    ['C3', 130.813, 48],
+    ['A3', 220.0, 57],
+    ['C4', 261.626, 60],
+    ['A4', 440.0, 69],
+    ['C6', 1046.502, 84],
+    ['C8', 4186.009, 108],
+  ];
+  for (const [name, freq, midi] of cases) {
+    const res = feedSineAndProcess(freq, midi);
+    const errHz = Math.abs(res.pitch - freq);
+    const tolHz = Math.max(0.5, freq * 0.004);
+    assert.ok(
+      errHz <= tolHz,
+      `${name} (${freq} Hz): detected ${res.pitch.toFixed(3)} Hz (err ${errHz.toFixed(3)} > tol ${tolHz.toFixed(3)})`
+    );
+    assert.equal(res.bVal, 0.0, `${name}: singular harmonic fallback must yield B === 0.0, got ${res.bVal}`);
+  }
+});
+
+await test('multi-harmonic inharmonic piano string extracts B > 0 accurately', () => {
+  const B_TRUE = 0.00035;
+  const harmonics = [
+    [1, 0.6, B_TRUE],
+    [2, 0.45, B_TRUE],
+    [3, 0.35, B_TRUE],
+    [4, 0.25, B_TRUE],
+    [5, 0.15, B_TRUE],
+  ];
+  const res = feedSineAndProcess(220.0, 57, 44100.0, harmonics);
+  assert.ok(Math.abs(res.pitch - 220.0) < 1.0, `A3 pitch expected ~220 Hz, got ${res.pitch}`);
+  assert.ok(res.bVal > 0.0001 && res.bVal < 0.001, `expected B near ${B_TRUE}, got ${res.bVal}`);
+});
+
+await test('temperament symmetry (+50c / -50c) with zero boundary smoothing dilution + Pure 12th', () => {
+  wasm.init();
+  const stretch = new Float32Array(mem.buffer, wasm.get_ptr_stretch(), 128);
+
+  // Baseline (0c)
+  for (let pc = 0; pc < 12; pc++) wasm.set_temperament_offset(pc, 0.0);
+  wasm.set_pure12(0);
+  wasm.calculate_optimal_curve();
+  const baseC4 = stretch[60];
+
+  // +50c on C (pitch class 0)
+  wasm.set_temperament_offset(0, 50.0);
+  wasm.calculate_optimal_curve();
+  const plusC4 = stretch[60] - baseC4;
+
+  // -50c on C (pitch class 0)
+  wasm.set_temperament_offset(0, -50.0);
+  wasm.calculate_optimal_curve();
+  const minusC4 = stretch[60] - baseC4;
+
+  assert.ok(plusC4 > 45.0, `expected +50c shift > +45c, got ${plusC4.toFixed(3)}`);
+  assert.ok(minusC4 < -45.0, `expected -50c shift < -45c, got ${minusC4.toFixed(3)}`);
+  assert.ok(
+    Math.abs(plusC4 + minusC4) < 0.5,
+    `temperament must be symmetric: +50c=${plusC4.toFixed(3)}, -50c=${minusC4.toFixed(3)}`
+  );
+
+  // Pure 12th mode
+  wasm.set_temperament_offset(0, 0.0);
+  wasm.set_pure12(1);
+  wasm.calculate_optimal_curve();
+  for (let m = 21; m <= 108; m++) {
+    assert.ok(Number.isFinite(stretch[m]), `Pure 12th stretch[${m}] must be finite`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 2. Storage (storage.js) — FIFO Queue & In-Memory Fallback
+// ---------------------------------------------------------------------------
+console.log('\n2. Storage Engine (storage.js)');
+
+const { StorageDB, StorageCache } = await import(path.join(ROOT, 'storage.js'));
+
+await test('StorageCache.set -> immediate StorageDB.get preserves FIFO write order', async () => {
+  await StorageDB.init();
+  StorageCache.set('fifo_race_key', 'first');
+  StorageCache.set('fifo_race_key', 'second');
+  StorageCache.set('fifo_race_key', 'third');
+  const val = await StorageDB.get('fifo_race_key');
+  assert.equal(val, 'third');
+  assert.equal(StorageCache.get('fifo_race_key'), 'third');
+});
+
+await test('virtualized library CRUD (saveProfile, getLibraryMetadata, getProfile, deleteProfile)', async () => {
+  const prof = {
+    id: 'test_prof_1',
+    name: 'Steinway Model D',
+    type: 'named',
+    date: Date.now(),
+    bCurve: new Array(128).fill(0.0002),
+    stretch: new Array(128).fill(0),
+    lat: 40.9645,
+    lon: -76.8844,
+  };
+  await StorageDB.saveProfile(prof);
+  const meta = await StorageDB.getLibraryMetadata();
+  const found = meta.find((m) => m.id === 'test_prof_1');
+  assert.ok(found, 'saved profile must appear in metadata');
+  assert.equal(found.name, 'Steinway Model D');
+
+  const loaded = await StorageDB.getProfile('test_prof_1');
+  assert.equal(loaded.id, 'test_prof_1');
+  assert.equal(loaded.bCurve.length, 128);
+
+  await StorageDB.deleteProfile('test_prof_1');
+  const afterDel = await StorageDB.getProfile('test_prof_1');
+  assert.equal(afterDel, null);
+});
+
+// ---------------------------------------------------------------------------
+// 3. CRM (crm.js) — Dynamic Test API, Haversine, Search, Quota
+// ---------------------------------------------------------------------------
+console.log('\n3. CRM & Library Manager (crm.js)');
+
+const {
+  getDistance,
+  formatDistance,
+  filterProfiles,
+  saveToLibrary,
+  __CRM_TEST_API__,
+} = await import(path.join(ROOT, 'crm.js'));
+
+await test('__CRM_TEST_API__ resolves StorageDB dynamically without TDZ', () => {
+  assert.equal(__CRM_TEST_API__.StorageDB, StorageDB);
+});
+
+await test('Haversine getDistance and formatDistance (metric & imperial)', () => {
+  assert.equal(getDistance(40.9645, -76.8844, 40.9645, -76.8844), 0);
+  const nycToPhl = getDistance(40.7128, -74.006, 39.9526, -75.1652);
+  assert.ok(nycToPhl > 125000 && nycToPhl < 135000, `NYC-PHL expected ~130km, got ${nycToPhl}`);
+
+  assert.equal(formatDistance(500, false), '500 m');
+  assert.equal(formatDistance(2500, false), '2.5 km');
+  assert.ok(formatDistance(1609.34, true).includes('1.0 mi'));
+});
+
+await test('filterProfiles supports fuzzy search and -exclusion tokens', () => {
+  const profiles = [
+    { id: '1', name: 'Yamaha U3 Upright', notes: 'Bright treble' },
+    { id: '2', name: 'Steinway B Grand', notes: 'Concert hall' },
+    { id: '3', name: 'Yamaha C7 Grand', notes: 'Studio' },
+  ];
+  const res1 = filterProfiles(profiles, 'yamaha -upright');
+  assert.equal(res1.length, 1);
+  assert.equal(res1[0].id, '3');
+
+  const res2 = filterProfiles(profiles, 'concert');
+  assert.equal(res2.length, 1);
+  assert.equal(res2[0].id, '2');
+});
+
+await test('saveToLibrary("named") defaults empty name to "Unnamed Piano" and enforces >100 auto quota', async () => {
+  const saved = await saveToLibrary('named');
+  assert.equal(saved.name, 'Unnamed Piano');
+  await StorageDB.deleteProfile(saved.id);
+
+  // Seed 102 auto saves and verify pruning keeps <= 100
+  for (let i = 0; i < 102; i++) {
+    await StorageDB.saveProfile({
+      id: `auto_${i}`,
+      name: `Auto ${i}`,
+      type: 'auto',
+      date: 1000 + i,
+    });
+  }
+  await saveToLibrary('auto');
+  const meta = await StorageDB.getLibraryMetadata();
+  const autos = meta.filter((p) => p.type === 'auto');
+  assert.ok(autos.length <= 100, `expected <= 100 auto saves, got ${autos.length}`);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Math, Wasm Sync, Doorbell & Zero-Circular DAG (math.js, wasm.js, audio.js, app.js)
+// ---------------------------------------------------------------------------
+console.log('\n4. Math, SAB Sync, Atomics.waitAsync Doorbell & DAG Integrity');
+
+const { NEEDLE_EASING, UiPhysics, AcousticMath, InharmonicityMath, TensionMath, GraphMath } =
+  await import(path.join(ROOT, 'math.js'));
+const { Globals } = await import(path.join(ROOT, 'state.js'));
+const {
+  CANARY_MAGIC,
+  syncSettingsToWasm,
+  syncStretchToWasm,
+  syncTensionToWasm,
+  verifyMemoryHealth,
+} = await import(path.join(ROOT, 'wasm.js'));
+const { startDoorbellListener } = await import(path.join(ROOT, 'audio.js'));
+const appMod = await import(path.join(ROOT, 'app.js'));
+
+await test('UiPhysics preserves exact 0.11344 organic needle easing', () => {
+  assert.equal(NEEDLE_EASING, 0.11344);
+  assert.equal(UiPhysics.easing, 0.11344);
+  const next = UiPhysics.stepNeedle(0, 10);
+  assert.ok(Math.abs(next - 1.1344) < 1e-6);
+});
+
+await test('AcousticMath, InharmonicityMath, TensionMath, GraphMath sanity', () => {
+  assert.ok(Math.abs(AcousticMath.midiToFreq(69, 440) - 440) < 1e-6);
+  assert.equal(AcousticMath.freqToMidi(440, 440), 69);
+  assert.ok(Math.abs(AcousticMath.centsBetween(440 * Math.pow(2, 10 / 1200), 440) - 10) < 1e-4);
+  assert.ok(InharmonicityMath.defaultB(69) > 0);
+  assert.ok(Number.isFinite(AcousticMath.calculateRawOverpull(-20, 69)));
+  assert.ok(Number.isFinite(GraphMath.centsToY(12.5, 400, 50)));
+});
+
+await test('SAB sync (settings, stretch, tension) and verifyMemoryHealth() canary check', () => {
+  const sab = new SharedArrayBuffer(512 * 1024);
+  Globals.uiSab = sab;
+  Globals.uiF32 = new Float32Array(sab);
+  Globals.uiI32 = new Int32Array(sab);
+  Globals.isWorkerReady = true;
+
+  syncSettingsToWasm();
+  assert.ok(Globals.uiI32[400] >= 1, 'settings version incremented');
+
+  syncStretchToWasm();
+  assert.equal(Globals.uiI32[600], 1, 'stretch curve cmd = 1');
+
+  syncTensionToWasm();
+  assert.equal(Globals.uiI32[600], 3, 'tension cmd = 3');
+
+  // Simulate healthy worker reflection
+  Globals.uiI32[752] = CANARY_MAGIC | 0;
+  Globals.uiF32[750] = 42.5;
+  Globals.uiF32[751] = 85.0;
+  const h1 = verifyMemoryHealth();
+  assert.equal(h1.ok, true);
+
+  // Corrupt canary and verify detection
+  Globals.uiI32[752] = 0x12345678;
+  const h2 = verifyMemoryHealth();
+  assert.equal(h2.ok, false);
+});
+
+await test('Atomics.waitAsync doorbell wakes on worker DATA_VERSION commit', async () => {
+  const sab = new SharedArrayBuffer(512 * 1024);
+  Globals.uiSab = sab;
+  Globals.uiF32 = new Float32Array(sab);
+  Globals.uiI32 = new Int32Array(sab);
+
+  let receivedVersion = -1;
+  const wakePromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Doorbell timed out')), 1500);
+    const stop = startDoorbellListener((ver) => {
+      receivedVersion = ver;
+      clearTimeout(timer);
+      stop();
+      resolve();
+    });
+    // Simulate worker committing frame & ringing doorbell
+    setTimeout(() => {
+      Atomics.add(Globals.uiI32, 100, 1);
+      Atomics.store(Globals.uiI32, 101, 1);
+      Atomics.notify(Globals.uiI32, 101, 1);
+    }, 20);
+  });
+
+  await wakePromise;
+  assert.equal(receivedVersion, 1);
+});
+
+await test('app.js loads with zero circular-dependency TDZ and exposes __TEST_API__', () => {
+  assert.ok(appMod.__TEST_API__, '__TEST_API__ must exist');
+  assert.equal(appMod.__TEST_API__.StorageDB, StorageDB);
+  assert.equal(appMod.__TEST_API__.uiSab, Globals.uiSab);
+});
+
+await test('audio.js never routes microphone to audioCtx.destination (speaker safety)', async () => {
+  const audioSrc = await fs.readFile(path.join(ROOT, 'audio.js'), 'utf8');
+  assert.ok(
+    !audioSrc.includes('.connect(audioCtx.destination)') &&
+      !audioSrc.includes('.connect(ctx.destination)'),
+    'audio.js must NEVER connect microphone graph to audio destination'
+  );
+});
+
+await test('server.js enforces COOP/COEP/CORP cross-origin isolation headers', async () => {
+  const serverSrc = await fs.readFile(path.join(ROOT, 'server.js'), 'utf8');
+  assert.ok(serverSrc.includes('Cross-Origin-Opener-Policy') && serverSrc.includes('same-origin'));
+  assert.ok(serverSrc.includes('Cross-Origin-Embedder-Policy') && serverSrc.includes('require-corp'));
+  assert.ok(serverSrc.includes('Cross-Origin-Resource-Policy') && serverSrc.includes('cross-origin'));
+});
+
+// ---------------------------------------------------------------------------
+// Summary
+// ---------------------------------------------------------------------------
+console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
+if (appMod.__TEST_API__.syncChannel?.close) appMod.__TEST_API__.syncChannel.close();
+process.exit(failed > 0 ? 1 : 0);

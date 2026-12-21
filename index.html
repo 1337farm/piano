@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Maestro — Precision Piano Tuner</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <header class="top-bar">
+        <div class="brand">
+            <span class="title">MAESTRO</span>
+            <span id="wasm-build" class="badge"></span>
+            <span id="fps-display" class="badge" style="display:none;"></span>
+        </div>
+        <div class="actions">
+            <button id="guided-btn" class="btn" onclick="toggleGuided(event)">GUIDED: OFF</button>
+            <button id="temperament-btn" class="btn" onclick="cycleTemperament(event)">TEMP: EQUAL</button>
+            <button id="toggle-advanced-btn" class="btn" onclick="toggleAdvanced(event)">ADV</button>
+            <button class="btn" onclick="toggleList(event)">88 KEYS</button>
+            <button class="btn" onclick="toggleInhGraph(event)">B-CURVE</button>
+            <button class="btn" onclick="CRM.toggleLibrary(event)">LIBRARY</button>
+            <button class="btn" onclick="toggleMenu(event)">☰</button>
+        </div>
+    </header>
+
+    <div id="telemetry-overlay" style="display:none;"></div>
+
+    <main class="stage">
+        <div id="tap-prompt" class="tap-prompt">TAP ANYWHERE TO ENGAGE MICROPHONE &amp; WASM DSP</div>
+
+        <section id="ph-strobe" class="strobe-stage">
+            <svg class="confidence-ring" viewBox="0 0 340 340">
+                <circle cx="170" cy="170" r="160" class="ring-bg"></circle>
+                <circle id="snr-fill" cx="170" cy="170" r="160" class="ring-fill" stroke-dasharray="1005.3" stroke-dashoffset="1005.3"></circle>
+            </svg>
+            <canvas id="strobe-canvas" width="320" height="320"></canvas>
+            <div class="readout">
+                <div id="note" class="note">--</div>
+                <div id="cents-display" class="cents">0.0 c</div>
+                <div id="freq-display" class="freq">---.-- Hz</div>
+                <div id="target-display" class="target"></div>
+            </div>
+        </section>
+
+        <section id="guided-controls" class="control-row" style="display:none;">
+            <button class="btn" onclick="shiftGuided(-1)">◀ PREV</button>
+            <span id="guided-note-label" class="guided-label">C4</span>
+            <button class="btn" onclick="shiftGuided(1)">NEXT ▶</button>
+            <button id="sampling-tier-btn" class="btn" onclick="cycleSamplingTier(event)">MAP: OFF</button>
+            <button id="auto-advance-btn" class="btn" onclick="toggleAutoAdvance(event)">AUTO-ADVANCE: OFF</button>
+            <button id="gear-btn" class="btn active-frozen" onclick="cycleStrobeGear(event)">GEAR: 1x</button>
+        </section>
+
+        <section class="control-row">
+            <button id="pr-off" class="btn active" onclick="setPitchRaise(event, 0)">PR: OFF</button>
+            <button id="pr-meas" class="btn" onclick="setPitchRaise(event, 1)">PR: PRE-SWEEP</button>
+            <button id="pr-app" class="btn" onclick="setPitchRaise(event, 2)">PR: OVERPULL</button>
+            <button id="quick-save-btn" class="btn" onclick="quickSave(event)">QUICK SAVE</button>
+            <button id="clear-all-btn" class="btn" onclick="clearAll(event)">CLEAR ALL (NEW PIANO)</button>
+        </section>
+
+        <section id="stretch-wrap" class="graph-wrap">
+            <canvas id="stretch-canvas" width="800" height="110"></canvas>
+        </section>
+
+        <section id="advanced-panel" class="advanced-panel" style="display:none;">
+            <div class="xray-header">
+                <span>HARMONIC X-RAY (12 PARTIALS)</span>
+                <span id="xray-status">AWAITING SIGNAL...</span>
+            </div>
+            <div id="xray-container" class="xray-bars">
+                <div></div><div></div><div></div><div></div><div></div><div></div>
+                <div></div><div></div><div></div><div></div><div></div><div></div>
+            </div>
+        </section>
+    </main>
+
+    <aside id="dropdown-menu" class="dropdown-content">
+        <div class="menu-row">
+            <button class="btn" onclick="toggleTheme(event)">THEME</button>
+            <button id="color-btn" class="btn" onclick="cycleColorTheme(event)">COLOR: PURP</button>
+            <button id="fps-btn" class="btn" onclick="toggleFps(event)">FPS: OFF</button>
+            <button class="btn" onclick="resetDefaults(event)">RESET DEFAULTS</button>
+        </div>
+        <label>Ref Pitch <span id="refVal">440 Hz</span><input id="refSlider" type="range" min="0" max="2" step="1" value="1"></label>
+        <label>Input Gain <span id="gainVal">1.000x</span><input id="gainSlider" type="range" min="0.1" max="5" step="0.05" value="1.0"></label>
+        <label>Stretch Mult <span id="stretchMultVal">1.00x</span><input id="stretchMultSlider" type="range" min="0.5" max="1.5" step="0.01" value="1.0"></label>
+        <label>Max Overpull <span id="opLimitVal">25.0 c</span><input id="opLimitSlider" type="range" min="5" max="50" step="0.5" value="25.0"></label>
+    </aside>
+
+    <div id="list-overlay" class="overlay">
+        <div class="overlay-card">
+            <div class="overlay-head"><h3>88-Key Map</h3><button class="btn" onclick="closeOverlay('list-overlay')">✕</button></div>
+            <div id="checklist-grid" class="checklist-grid"></div>
+        </div>
+    </div>
+
+    <div id="inh-overlay" class="overlay">
+        <div class="overlay-card">
+            <div class="overlay-head"><h3>Inharmonicity B-Curve</h3><button class="btn" onclick="closeOverlay('inh-overlay')">✕</button></div>
+            <canvas id="inh-canvas" width="760" height="240"></canvas>
+        </div>
+    </div>
+
+    <div id="library-overlay" class="overlay">
+        <div class="overlay-card">
+            <div class="overlay-head"><h3>Piano Tuning Library</h3><button class="btn" onclick="closeOverlay('library-overlay')">✕</button></div>
+            <div class="lib-controls">
+                <input id="lib-inst-name" list="lib-inst-list" placeholder="Piano / Client Name">
+                <datalist id="lib-inst-list"></datalist>
+                <input id="lib-save-notes" placeholder="Notes">
+                <button class="btn" onclick="CRM.saveToLibrary('named')">SAVE</button>
+            </div>
+            <div class="lib-controls">
+                <input id="lib-search-input" placeholder="Search (use -term to exclude)" oninput="CRM.renderLibrary()">
+                <button id="lib-sort-btn" class="btn" onclick="CRM.toggleLibSort()">SORT: DATE</button>
+                <button class="btn" onclick="CRM.exportLibrary()">EXPORT</button>
+                <button class="btn" onclick="CRM.deleteSelectedLibrary(event)">DELETE</button>
+            </div>
+            <div class="lib-section-head"><label><input type="checkbox" id="cb-all-named" onchange="CRM.selectAllLibrary('named', this.checked)"> Named Pianos</label></div>
+            <div id="library-list-named" class="lib-list"></div>
+            <div class="lib-section-head"><label><input type="checkbox" id="cb-all-auto" onchange="CRM.selectAllLibrary('auto', this.checked)"> Auto / Quick Saves</label></div>
+            <div id="library-list-auto" class="lib-list"></div>
+        </div>
+    </div>
+
+    <div id="toast-container"></div>
+    <script type="module" src="./app.js"></script>
+</body>
+</html>

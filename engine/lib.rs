@@ -1,0 +1,751 @@
+#![no_std]
+
+use core::f32::consts::PI;
+use core::panic::PanicInfo;
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+const FFT_SIZE: usize = 32768;
+const HALF_FFT: usize = FFT_SIZE / 2;
+const RING_SIZE: usize = 65536;
+const MAX_HARMONICS: usize = 12;
+const CANARY_MAGIC: u32 = 0xDEAD_BEEF;
+
+// Quarantined, 64-byte aligned shared DSP memory layout (all zero-init in BSS so .wasm stays <20KB).
+#[repr(C, align(64))]
+struct EngineMemory {
+    unroll: [f32; FFT_SIZE],
+    fft_mag: [f32; HALF_FFT],
+    noise_floor: [f32; HALF_FFT],
+    // stats layout (16 x 4 bytes):
+    // [0] pitch, [1] cents, [2] confidence, [3] midi (i32 bits)
+    // [4] snr, [5] b_val, [6] startup_frames (i32 bits), [7] status (i32 bits)
+    // [8] pll_re, [9] pll_im, [10] target_freq, [11] unison_width
+    stats: [f32; 16],
+    harmonics: [f32; MAX_HARMONICS * 4],
+    stretch: [f32; 128],
+    fft_re: [f32; FFT_SIZE],
+    fft_im: [f32; FFT_SIZE],
+    bitrev: [u32; FFT_SIZE],
+    sin_tbl: [f32; HALF_FFT],
+    cos_tbl: [f32; HALF_FFT],
+    hann: [f32; FFT_SIZE],
+    b_curve: [f32; 128],
+    temperament: [f32; 12],
+    ring_buf: [f32; RING_SIZE],
+    canary_pre: u32,
+    health_in: f32,
+    health_out: f32,
+    canary_post: u32,
+}
+
+static mut MEM: EngineMemory = EngineMemory {
+    unroll: [0.0; FFT_SIZE],
+    fft_mag: [0.0; HALF_FFT],
+    noise_floor: [0.0; HALF_FFT],
+    stats: [0.0; 16],
+    harmonics: [0.0; MAX_HARMONICS * 4],
+    stretch: [0.0; 128],
+    fft_re: [0.0; FFT_SIZE],
+    fft_im: [0.0; FFT_SIZE],
+    bitrev: [0; FFT_SIZE],
+    sin_tbl: [0.0; HALF_FFT],
+    cos_tbl: [0.0; HALF_FFT],
+    hann: [0.0; FFT_SIZE],
+    b_curve: [0.0; 128],
+    temperament: [0.0; 12],
+    ring_buf: [0.0; RING_SIZE],
+    canary_pre: 0,
+    health_in: 0.0,
+    health_out: 0.0,
+    canary_post: 0,
+};
+
+struct EngineConfig {
+    sample_rate: f32,
+    ref_pitch: f32,
+    prominence_db: f32,
+    clarity_thresh: f32,
+    sub_tol_db: f32,
+    bass_snr_db: f32,
+    grace_frames: i32,
+    trans_thresh_db: f32,
+    treble_comp: f32,
+    env_reset_sec: f32,
+    noise_att: f32,
+    noise_rel: f32,
+    noise_hold: f32,
+    gate_att: f32,
+    gate_rel: f32,
+    pure12: i32,
+    stretch_mult: f32,
+    startup_frames: i32,
+    lock_frames: i32,
+    last_midi: i32,
+    pll_phase: f32,
+    initialized: bool,
+}
+
+static mut CFG: EngineConfig = EngineConfig {
+    sample_rate: 44100.0,
+    ref_pitch: 440.0,
+    prominence_db: 12.0,
+    clarity_thresh: 0.85,
+    sub_tol_db: 25.0,
+    bass_snr_db: 10.0,
+    grace_frames: 30,
+    trans_thresh_db: 15.0,
+    treble_comp: 0.25,
+    env_reset_sec: 6.0,
+    noise_att: 0.001,
+    noise_rel: 0.02,
+    noise_hold: 0.0005,
+    gate_att: 0.02,
+    gate_rel: 0.15,
+    pure12: 0,
+    stretch_mult: 1.0,
+    startup_frames: 0,
+    lock_frames: 0,
+    last_midi: -1,
+    pll_phase: 0.0,
+    initialized: false,
+};
+
+#[inline(always)]
+fn scrub_f32(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let exp = (bits >> 23) & 0xFF;
+    if exp == 0 || exp == 255 { 0.0 } else { x }
+}
+
+fn sin_f32(mut x: f32) -> f32 {
+    const TWO_PI: f32 = 2.0 * PI;
+    let k = (x / TWO_PI) as i32;
+    x -= (k as f32) * TWO_PI;
+    if x > PI { x -= TWO_PI; } else if x < -PI { x += TWO_PI; }
+    if x > PI * 0.5 { x = PI - x; } else if x < -PI * 0.5 { x = -PI - x; }
+    let x2 = x * x;
+    x * (1.0 - x2 * (0.16666667 - x2 * (0.008333334 - x2 * (0.0001984127 - x2 * 2.7557319e-6))))
+}
+
+fn cos_f32(x: f32) -> f32 {
+    sin_f32(x + PI * 0.5)
+}
+
+fn log2_pos_ge1(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) & 0xFF) as i32 - 127;
+    let mant_bits = (bits & 0x007F_FFFF) | 0x3F80_0000;
+    let m = f32::from_bits(mant_bits);
+    let y = (m - 1.0) / (m + 1.0);
+    let y2 = y * y;
+    let ln_m = 2.0 * y * (1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * 0.14285715)));
+    (exp as f32) + ln_m * 1.44269504
+}
+
+// Symmetric Logarithmic Identity: log2(A/B) = -log2(B/A) for x < 1.0
+fn log2_sym(x: f32) -> f32 {
+    if x <= 0.0 || !x.is_finite() { return 0.0; }
+    if x < 1.0 { -log2_pos_ge1(1.0 / x) } else { log2_pos_ge1(x) }
+}
+
+fn exp2_f32(x: f32) -> f32 {
+    let clamped = if x < -120.0 { -120.0 } else if x > 120.0 { 120.0 } else { x };
+    let floor_i = if clamped >= 0.0 {
+        clamped as i32
+    } else {
+        let t = clamped as i32;
+        if (t as f32) == clamped { t } else { t - 1 }
+    };
+    let frac = clamped - (floor_i as f32);
+    let z = frac * 0.69314718;
+    let p = 1.0 + z * (1.0 + z * (0.5 + z * (0.16666667 + z * (0.041666668 + z * 0.008333334))));
+    let exp_bits = ((floor_i + 127) as u32) << 23;
+    f32::from_bits(exp_bits) * p
+}
+
+fn sqrt_f32(x: f32) -> f32 {
+    if x <= 0.0 { return 0.0; }
+    let mut g = f32::from_bits((x.to_bits() >> 1) + 0x1FC0_0000);
+    g = 0.5 * (g + x / g);
+    g = 0.5 * (g + x / g);
+    g = 0.5 * (g + x / g);
+    g
+}
+
+fn log10_db(mag: f32) -> f32 {
+    if mag <= 1e-12 { return -150.0; }
+    6.0205999 * log2_sym(mag)
+}
+
+#[no_mangle] pub extern "C" fn get_build_version() -> i32 { 201 }
+#[no_mangle] pub extern "C" fn get_ptr_unroll() -> usize { unsafe { (&raw const MEM.unroll) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_fft_mag() -> usize { unsafe { (&raw const MEM.fft_mag) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_noise() -> usize { unsafe { (&raw const MEM.noise_floor) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_stats() -> usize { unsafe { (&raw const MEM.stats) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_harmonics() -> usize { unsafe { (&raw const MEM.harmonics) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_stretch() -> usize { unsafe { (&raw const MEM.stretch) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_fft_re() -> usize { unsafe { (&raw const MEM.fft_re) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_fft_im() -> usize { unsafe { (&raw const MEM.fft_im) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_bitrev() -> usize { unsafe { (&raw const MEM.bitrev) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_sin() -> usize { unsafe { (&raw const MEM.sin_tbl) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_cos() -> usize { unsafe { (&raw const MEM.cos_tbl) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_hann() -> usize { unsafe { (&raw const MEM.hann) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_b_curve() -> usize { unsafe { (&raw const MEM.b_curve) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_temperament() -> usize { unsafe { (&raw const MEM.temperament) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_ring_buf() -> usize { unsafe { (&raw const MEM.ring_buf) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_health() -> usize { unsafe { (&raw const MEM.health_in) as usize } }
+#[no_mangle] pub extern "C" fn get_ptr_canary() -> usize { unsafe { (&raw const MEM.canary_pre) as usize } }
+
+#[no_mangle]
+pub extern "C" fn init() {
+    unsafe {
+        for i in 0..FFT_SIZE {
+            let mut x = i as u32;
+            let mut r = 0u32;
+            for _ in 0..15 { r = (r << 1) | (x & 1); x >>= 1; }
+            MEM.bitrev[i] = r;
+        }
+        let step = 2.0 * PI / (FFT_SIZE as f32);
+        for k in 0..HALF_FFT {
+            let angle = (k as f32) * step;
+            MEM.cos_tbl[k] = cos_f32(angle);
+            MEM.sin_tbl[k] = -sin_f32(angle);
+        }
+        let h_step = 2.0 * PI / ((FFT_SIZE - 1) as f32);
+        for i in 0..FFT_SIZE {
+            MEM.hann[i] = 0.5 * (1.0 - cos_f32((i as f32) * h_step));
+        }
+        for i in 0..HALF_FFT {
+            MEM.noise_floor[i] = -150.0;
+            MEM.fft_mag[i] = -150.0;
+        }
+        for m in 0..128 {
+            if m >= 21 && m <= 108 {
+                let x = (m as f32) - 69.0;
+                MEM.b_curve[m] = 0.00018 * exp2_f32(x * 0.085);
+            } else {
+                MEM.b_curve[m] = 0.0001;
+            }
+            MEM.stretch[m] = 0.0;
+        }
+        for i in 0..12 { MEM.temperament[i] = 0.0; }
+        for i in 0..16 { MEM.stats[i] = 0.0; }
+        for i in 0..(MAX_HARMONICS * 4) { MEM.harmonics[i] = 0.0; }
+        MEM.canary_pre = CANARY_MAGIC;
+        MEM.canary_post = CANARY_MAGIC;
+        MEM.health_in = 0.0;
+        MEM.health_out = 0.0;
+        CFG.startup_frames = 0;
+        CFG.lock_frames = 0;
+        CFG.last_midi = -1;
+        CFG.pll_phase = 0.0;
+        CFG.initialized = true;
+    }
+}
+
+#[no_mangle] pub extern "C" fn set_sample_rate(sr: f32) { if sr >= 8000.0 && sr <= 192000.0 { unsafe { CFG.sample_rate = sr; } } }
+#[no_mangle] pub extern "C" fn set_ref_pitch(hz: f32) { if hz >= 400.0 && hz <= 480.0 { unsafe { CFG.ref_pitch = hz; } } }
+#[no_mangle] pub extern "C" fn set_params(prom: f32, clarity: f32, sub_tol: f32, bass_snr: f32, grace: i32) {
+    unsafe {
+        CFG.prominence_db = scrub_f32(prom);
+        CFG.clarity_thresh = scrub_f32(clarity);
+        CFG.sub_tol_db = scrub_f32(sub_tol);
+        CFG.bass_snr_db = scrub_f32(bass_snr);
+        CFG.grace_frames = if grace < 0 { 0 } else { grace };
+    }
+}
+#[no_mangle] pub extern "C" fn set_transient_params(thresh: f32, treble_comp: f32) {
+    unsafe { CFG.trans_thresh_db = scrub_f32(thresh); CFG.treble_comp = scrub_f32(treble_comp); }
+}
+#[no_mangle] pub extern "C" fn set_noise_params(n_att: f32, n_rel: f32, n_hold: f32, g_att: f32, g_rel: f32) {
+    unsafe {
+        CFG.noise_att = scrub_f32(n_att); CFG.noise_rel = scrub_f32(n_rel);
+        CFG.noise_hold = scrub_f32(n_hold); CFG.gate_att = scrub_f32(g_att); CFG.gate_rel = scrub_f32(g_rel);
+    }
+}
+#[no_mangle] pub extern "C" fn set_env_reset(sec: f32) { unsafe { CFG.env_reset_sec = scrub_f32(sec); } }
+#[no_mangle] pub extern "C" fn set_pure12(enabled: i32) { unsafe { CFG.pure12 = if enabled != 0 { 1 } else { 0 }; } }
+#[no_mangle] pub extern "C" fn set_stretch_mult(mult: f32) { unsafe { CFG.stretch_mult = scrub_f32(mult); } }
+#[no_mangle] pub extern "C" fn set_temperament_offset(note_idx: i32, cents: f32) {
+    if note_idx >= 0 && note_idx < 12 { unsafe { MEM.temperament[note_idx as usize] = scrub_f32(cents); } }
+}
+#[no_mangle] pub extern "C" fn set_b_value(midi: i32, b: f32) {
+    if midi >= 0 && midi < 128 {
+        let clean = scrub_f32(b);
+        unsafe { MEM.b_curve[midi as usize] = if clean > 0.0 { clean } else { 0.0 }; }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn health_check() -> i32 {
+    unsafe {
+        let v = scrub_f32(MEM.health_in);
+        MEM.health_out = v * 2.0;
+        if MEM.canary_pre == CANARY_MAGIC && MEM.canary_post == CANARY_MAGIC { 1 } else { 0 }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn calculate_optimal_curve() {
+    unsafe {
+        let ref_hz = CFG.ref_pitch;
+        let pure12_w = if CFG.pure12 != 0 { 0.65 } else { 0.25 };
+        let mult = CFG.stretch_mult;
+        let mut raw_stretch = [0.0f32; 128];
+        let b_ref = if MEM.b_curve[69] > 0.0 { MEM.b_curve[69] } else { 0.00018 };
+
+        for m in 21..=108 {
+            let b = if MEM.b_curve[m] > 0.0 { MEM.b_curve[m] } else { b_ref };
+            let oct_dist = ((m as f32) - 69.0) / 12.0;
+            let p2_cents = 600.0 * log2_sym(1.0 + 4.0 * b);
+            let p3_cents = 600.0 * log2_sym(1.0 + 9.0 * b);
+            let stretch_per_oct = (1.0 - pure12_w) * p2_cents + pure12_w * (p3_cents * 0.55);
+            raw_stretch[m] = oct_dist * stretch_per_oct * mult;
+        }
+
+        let mut smooth_stretch = raw_stretch;
+        for m in 22..=107 {
+            smooth_stretch[m] = 0.25 * raw_stretch[m - 1] + 0.5 * raw_stretch[m] + 0.25 * raw_stretch[m + 1];
+        }
+
+        for m in 21..=108 {
+            let et_hz = ref_hz * exp2_f32(((m as f32) - 69.0) / 12.0);
+            let temp_c = MEM.temperament[m % 12];
+            let target_hz = et_hz * exp2_f32((smooth_stretch[m] + temp_c) / 1200.0);
+            MEM.stretch[m] = scrub_f32(1200.0 * log2_sym(target_hz / et_hz));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prepare_frame(ring_head: i32) {
+    unsafe {
+        let mask = RING_SIZE - 1;
+        let start = ((ring_head as usize).wrapping_sub(FFT_SIZE)) & mask;
+        for i in 0..FFT_SIZE {
+            MEM.unroll[i] = scrub_f32(MEM.ring_buf[(start + i) & mask]);
+        }
+    }
+}
+
+fn perform_fft() {
+    unsafe {
+        for i in 0..FFT_SIZE {
+            let rev = MEM.bitrev[i] as usize;
+            MEM.fft_re[rev] = scrub_f32(MEM.unroll[i] * MEM.hann[i]);
+            MEM.fft_im[rev] = 0.0;
+        }
+        let mut len = 2usize;
+        while len <= FFT_SIZE {
+            let half = len >> 1;
+            let step = FFT_SIZE / len;
+            let mut i = 0usize;
+            while i < FFT_SIZE {
+                let mut k = 0usize;
+                for j in 0..half {
+                    let wr = MEM.cos_tbl[k];
+                    let wi = MEM.sin_tbl[k];
+                    let u_idx = i + j;
+                    let v_idx = u_idx + half;
+                    let vr = MEM.fft_re[v_idx];
+                    let vi = MEM.fft_im[v_idx];
+                    let tr = wr * vr - wi * vi;
+                    let ti = wr * vi + wi * vr;
+                    let ur = MEM.fft_re[u_idx];
+                    let ui = MEM.fft_im[u_idx];
+                    MEM.fft_re[u_idx] = ur + tr;
+                    MEM.fft_im[u_idx] = ui + ti;
+                    MEM.fft_re[v_idx] = ur - tr;
+                    MEM.fft_im[v_idx] = ui - ti;
+                    k += step;
+                }
+                i += len;
+            }
+            len <<= 1;
+        }
+        let norm = 2.0 / (FFT_SIZE as f32);
+        for i in 0..HALF_FFT {
+            let re = MEM.fft_re[i];
+            let im = MEM.fft_im[i];
+            let mag = sqrt_f32(re * re + im * im) * norm;
+            let db = log10_db(mag);
+            MEM.fft_mag[i] = db;
+            if CFG.noise_att > 0.0 || CFG.noise_rel > 0.0 {
+                let cur = MEM.noise_floor[i];
+                let alpha = if db > cur { CFG.noise_att } else { CFG.noise_rel };
+                MEM.noise_floor[i] = cur + alpha * (db - cur);
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn refine_peak_bin(k: usize) -> f32 {
+    unsafe {
+        if k == 0 || k + 1 >= HALF_FFT { return k as f32; }
+        let y0 = MEM.fft_mag[k - 1];
+        let y1 = MEM.fft_mag[k];
+        let y2 = MEM.fft_mag[k + 1];
+        let denom = y0 - 2.0 * y1 + y2;
+        if denom.abs() < 1e-6 { return k as f32; }
+        let delta = 0.5 * (y0 - y2) / denom;
+        let clamped = if delta < -0.5 { -0.5 } else if delta > 0.5 { 0.5 } else { delta };
+        (k as f32) + clamped
+    }
+}
+
+#[inline(always)]
+fn local_prominence(k: usize) -> f32 {
+    unsafe {
+        let db = MEM.fft_mag[k];
+        let lo1 = k.saturating_sub(10).max(1);
+        let lo2 = k.saturating_sub(4).max(1);
+        let hi1 = (k + 4).min(HALF_FFT - 2);
+        let hi2 = (k + 10).min(HALF_FFT - 2);
+        let mut sum = 0.0f32;
+        let mut cnt = 0.0f32;
+        for i in lo1..=lo2 { sum += MEM.fft_mag[i]; cnt += 1.0; }
+        for i in hi1..=hi2 { sum += MEM.fft_mag[i]; cnt += 1.0; }
+        if cnt > 0.0 { db - (sum / cnt) } else { 0.0 }
+    }
+}
+
+#[inline(always)]
+fn est_piano_b(freq: f32) -> f32 {
+    if freq < 45.0 { 0.00035 }
+    else if freq < 110.0 { 0.00012 }
+    else if freq < 440.0 { 0.00022 }
+    else if freq < 1200.0 { 0.0009 }
+    else { 0.0035 }
+}
+
+#[no_mangle]
+pub extern "C" fn process_audio(ring_head: i32) -> i32 {
+    unsafe {
+        if !CFG.initialized { init(); }
+        prepare_frame(ring_head);
+        perform_fft();
+
+        CFG.startup_frames += 1;
+
+        let bin_hz = CFG.sample_rate / (FFT_SIZE as f32);
+        let min_bin = (24.0 / bin_hz) as usize;
+        let max_bin = ((4700.0 / bin_hz) as usize).min(HALF_FFT - 2);
+
+        // 1. Find primary tonal spectral peak (rejecting broadband keybed/room thump)
+        let mut peak_bin = 0usize;
+        let mut peak_db = -150.0f32;
+        let mut peak_snr = 0.0f32;
+        let mut peak_score = -999.0f32;
+
+        for k in min_bin..max_bin {
+            let db = MEM.fft_mag[k];
+            let freq = (k as f32) * bin_hz;
+            let floor_db = if freq > 2000.0 { -82.0 } else { -72.0 };
+            if db > floor_db && db >= MEM.fft_mag[k - 1] && db >= MEM.fft_mag[k + 1] {
+                let prom = local_prominence(k);
+                let snr = db - MEM.noise_floor[k];
+                let min_prom = if freq > 2000.0 { 6.5 } else { 5.0 };
+                if prom >= min_prom && snr >= 8.0 {
+                    let treble_boost = if freq > 1800.0 {
+                        (CFG.treble_comp * 64.0 * log2_sym(freq / 1800.0)).min(18.0)
+                    } else {
+                        0.0
+                    };
+                    let score = db + 0.85 * prom + treble_boost;
+                    if score > peak_score {
+                        peak_score = score;
+                        peak_db = db;
+                        peak_bin = k;
+                        peak_snr = snr;
+                    }
+                }
+            }
+        }
+
+        if peak_bin == 0 {
+            MEM.stats[0] = 0.0;
+            MEM.stats[1] = 0.0;
+            MEM.stats[2] = 0.0;
+            MEM.stats[3] = f32::from_bits(0u32);
+            MEM.stats[4] = 0.0;
+            MEM.stats[5] = 0.0;
+            MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
+            MEM.stats[7] = f32::from_bits(0u32);
+            CFG.lock_frames = 0;
+            return 0;
+        }
+
+        let peak_freq = refine_peak_bin(peak_bin) * bin_hz;
+
+        // 2. Determine fundamental estimate (f0_refined) & best B prior
+        let mut f0_refined = peak_freq;
+        let mut best_b_prior = est_piano_b(peak_freq);
+
+        // High treble (>= 1400 Hz) or pure single-peak tones: check if there is at least 1 other tonal peak
+        let mut other_strong_peaks = 0i32;
+        if peak_freq < 820.0 {
+            for k in min_bin..max_bin {
+                let diff = if k > peak_bin { k - peak_bin } else { peak_bin - k };
+                if diff <= 4 { continue; }
+                let db = MEM.fft_mag[k];
+                if db > peak_db - 30.0 && db >= MEM.fft_mag[k - 1] && db >= MEM.fft_mag[k + 1] {
+                    if local_prominence(k) >= 5.0 {
+                        other_strong_peaks += 1;
+                        if other_strong_peaks >= 2 { break; }
+                    }
+                }
+            }
+        }
+
+        // For 820..1400 Hz peaks (e.g. 2nd partial of B4 or 4th partial of A3), check if a real sub-fundamental (>= 180 Hz) exists
+        let mut mid_sub_present = false;
+        if peak_freq >= 820.0 && peak_freq < 1400.0 {
+            for div in 2..=4 {
+                let fc = peak_freq / (div as f32);
+                if fc < 180.0 { continue; }
+                let cb = (fc / bin_hz) as usize;
+                let lo = cb.saturating_sub(4).max(1);
+                let hi = (cb + 4).min(HALF_FFT - 2);
+                for kk in lo..=hi {
+                    if MEM.fft_mag[kk] > peak_db - 22.0 && local_prominence(kk) >= 6.0 {
+                        mid_sub_present = true;
+                        break;
+                    }
+                }
+                if mid_sub_present { break; }
+            }
+        }
+
+        if (peak_freq < 820.0 && other_strong_peaks >= 1) || mid_sub_present {
+            // 88-Key Inharmonic Template Bank — handles weak/absent bass fundamentals (m=21..89)
+            // and midrange 2nd/4th-partial dominance (m=52..89 when peak_freq >= 820 Hz)
+            let m_start: usize = if mid_sub_present { 52 } else { 21 };
+            let mut best_key_score = -1e9f32;
+            let mut best_f0 = peak_freq;
+            let mut best_b = best_b_prior;
+
+            for m in m_start..=89 {
+                let f_et = CFG.ref_pitch * exp2_f32(((m as f32) - 69.0) / 12.0);
+                // Key's fundamental cannot exceed peak_freq * 1.07
+                if f_et > peak_freq * 1.07 { break; }
+
+                // Test 2 inharmonicity priors in bass (grand vs upright), 1 in midrange
+                let b_list: [f32; 2] = if m <= 36 {
+                    [0.00022, 0.00070]
+                } else if m <= 48 {
+                    [0.00012, 0.00035]
+                } else {
+                    [est_piano_b(f_et), -1.0]
+                };
+
+                let max_n: usize = if m <= 32 { 16 } else if m <= 44 { 12 } else if m <= 64 { 8 } else { 5 };
+
+                for &b_try in &b_list {
+                    if b_try < 0.0 { continue; }
+
+                    // Check if peak_freq aligns with any partial n_p (1..=24) of this key
+                    let mut explains_peak = false;
+                    for n_p in 1..=24 {
+                        let nf = n_p as f32;
+                        let fp = nf * f_et * sqrt_f32(1.0 + b_try * nf * nf);
+                        if (fp - peak_freq).abs() <= peak_freq * 0.045 {
+                            explains_peak = true;
+                            break;
+                        }
+                        if fp > peak_freq * 1.15 { break; }
+                    }
+                    if !explains_peak { continue; }
+
+                    let mut score = 0.0f32;
+                    let mut matched = 0i32;
+                    let mut odd_e = 0.0f32;
+                    let mut even_e = 0.0f32;
+                    let mut has_f1 = false;
+
+                    for n_i in 1..=max_n {
+                        let n = n_i as f32;
+                        let fn_est = n * f_et * sqrt_f32(1.0 + b_try * n * n);
+                        if fn_est > 4600.0 { break; }
+                        let exp_bin = (fn_est / bin_hz) as usize;
+                        if exp_bin < min_bin || exp_bin >= HALF_FFT - 3 { continue; }
+                        // Keep search window strictly < 42% of f_et so adjacent partials never bleed
+                        let max_sr = ((f_et * 0.40) / bin_hz) as usize;
+                        let sr = (((exp_bin as f32) * 0.036) as usize).max(2).min(max_sr.max(2)).min(16);
+                        let lo = exp_bin.saturating_sub(sr).max(1);
+                        let hi = (exp_bin + sr).min(HALF_FFT - 2);
+                        let mut bk = lo;
+                        let mut bdb = -150.0f32;
+                        for kk in lo..=hi {
+                            if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
+                        }
+                        let p_prom = local_prominence(bk);
+                        let p_snr = bdb - MEM.noise_floor[bk];
+                        if p_prom >= 4.5 && p_snr >= 10.0 && bdb > peak_db - 36.0 {
+                            matched += 1;
+                            if n_i == 1 && bdb > peak_db - 26.0 { has_f1 = true; }
+                            let rel_db = (bdb - (peak_db - 38.0)).max(0.0);
+                            if (n_i & 1) == 1 { odd_e += rel_db; } else { even_e += rel_db; }
+                            // Weight partials smoothly; reward presence of fundamental slightly
+                            let w = if n_i == 1 { 1.25 } else { 1.0 };
+                            score += w * (rel_db + 0.45 * p_prom);
+                        } else {
+                            // Penalize empty harmonic slots to stop false subharmonic (octave-down) drops
+                            if m > 36 && n_i <= 4 {
+                                score -= 24.0;
+                            } else if m <= 36 && n_i >= 3 && n_i <= 9 {
+                                score -= 14.0;
+                            } else if n_i >= 2 && n_i <= 6 {
+                                score -= 12.0;
+                            }
+                        }
+                    }
+
+                    // Structural validity gates against subharmonic hallucinations
+                    if m <= 36 {
+                        if matched < 4 || odd_e < 0.25 * even_e { continue; }
+                    } else {
+                        if !has_f1 && matched < 3 { continue; }
+                        if !has_f1 && odd_e < 0.25 * even_e { continue; }
+                    }
+
+                    // Slight preference for higher fundamental when scores tie (prevents octave-down bias)
+                    score += 0.25 * (m as f32);
+
+                    if score > best_key_score {
+                        best_key_score = score;
+                        best_f0 = f_et;
+                        best_b = b_try;
+                    }
+                }
+            }
+
+            if best_key_score > -1e8 {
+                f0_refined = best_f0;
+                best_b_prior = best_b;
+                // Snap f0_refined to exact fundamental peak if fundamental is strong
+                let f0_bin = (f0_refined / bin_hz) as usize;
+                if f0_bin >= min_bin && f0_bin < HALF_FFT - 2 {
+                    let sr = (((f0_bin as f32) * 0.04) as usize).max(2).min(8);
+                    let lo = f0_bin.saturating_sub(sr).max(1);
+                    let hi = (f0_bin + sr).min(HALF_FFT - 2);
+                    let mut bk = lo;
+                    let mut bdb = -150.0f32;
+                    for kk in lo..=hi {
+                        if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
+                    }
+                    if local_prominence(bk) >= 5.5 && bdb > peak_db - 24.0 {
+                        f0_refined = refine_peak_bin(bk) * bin_hz;
+                    }
+                }
+            }
+        }
+
+        // 3. Extract partials & weighted linear regression on (n^2, (f_n / n)^2)
+        let mut valid_harmonics = 0i32;
+        let mut sw = 0.0f32;
+        let mut sx = 0.0f32;
+        let mut sy = 0.0f32;
+        let mut sxx = 0.0f32;
+        let mut sxy = 0.0f32;
+        let mut f_sum_w = 0.0f32;
+        let mut f_sum_val = 0.0f32;
+
+        for h in 0..MAX_HARMONICS {
+            let n = (h + 1) as f32;
+            let fn_prior = f0_refined * n * sqrt_f32(1.0 + best_b_prior * n * n);
+            let expected_bin = (fn_prior / bin_hz) as usize;
+            let base = h * 4;
+            if expected_bin >= min_bin && expected_bin < HALF_FFT - 2 {
+                let max_sr = ((f0_refined * 0.40) / bin_hz) as usize;
+                let search_r = (((expected_bin as f32) * 0.036) as usize).max(2).min(max_sr.max(2)).min(16);
+                let lo = expected_bin.saturating_sub(search_r).max(1);
+                let hi = (expected_bin + search_r).min(HALF_FFT - 2);
+                let mut b_k = lo;
+                let mut b_db = -150.0f32;
+                for k in lo..=hi {
+                    if MEM.fft_mag[k] > b_db { b_db = MEM.fft_mag[k]; b_k = k; }
+                }
+                let h_snr = b_db - MEM.noise_floor[b_k];
+                let h_prom = local_prominence(b_k);
+                let h_freq = refine_peak_bin(b_k) * bin_hz;
+                MEM.harmonics[base] = h_freq;
+                MEM.harmonics[base + 1] = b_db;
+                MEM.harmonics[base + 2] = if h_snr > 0.0 { h_snr } else { 0.0 };
+                MEM.harmonics[base + 3] = n;
+
+                if h_snr > 12.0 && h_prom >= 5.0 && b_db > peak_db - 32.0 {
+                    valid_harmonics += 1;
+                    let rel = (b_db - (peak_db - 36.0)).max(1.0);
+                    let w = rel * rel * (1.0 / (0.6 + 0.1 * n));
+                    let x = n * n;
+                    let y = (h_freq / n) * (h_freq / n);
+                    sw += w; sx += w * x; sy += w * y; sxx += w * x * x; sxy += w * x * y;
+                    let f_est_n = h_freq / (n * sqrt_f32(1.0 + best_b_prior * n * n));
+                    f_sum_w += w;
+                    f_sum_val += w * f_est_n;
+                }
+            } else {
+                MEM.harmonics[base] = 0.0;
+                MEM.harmonics[base + 1] = -150.0;
+                MEM.harmonics[base + 2] = 0.0;
+                MEM.harmonics[base + 3] = n;
+            }
+        }
+
+        // Singular Harmonic Fallback: if < 2 valid harmonics, lock directly to fundamental with B = 0.0
+        let mut locked_pitch = if f_sum_w > 0.0 && valid_harmonics >= 2 { f_sum_val / f_sum_w } else { f0_refined };
+        let mut b_val = 0.0f32;
+        if valid_harmonics >= 2 {
+            let denom = sw * sxx - sx * sx;
+            if denom.abs() > 1e-6 {
+                let slope = (sw * sxy - sx * sy) / denom;
+                let intercept = (sy - slope * sx) / sw;
+                if intercept > 500.0 {
+                    let reg_pitch = sqrt_f32(intercept);
+                    let ratio = reg_pitch / f0_refined;
+                    if ratio > 0.94 && ratio < 1.06 {
+                        locked_pitch = reg_pitch;
+                        let raw_b = slope / intercept;
+                        if raw_b > 0.0 && raw_b < 0.05 { b_val = raw_b; }
+                    }
+                }
+            }
+        }
+
+        let midi_f = 69.0 + 12.0 * log2_sym(locked_pitch / CFG.ref_pitch);
+        let midi = ((midi_f + 0.5) as i32).clamp(21, 108);
+        let et_hz = CFG.ref_pitch * exp2_f32(((midi as f32) - 69.0) / 12.0);
+        let target_hz = et_hz * exp2_f32(MEM.stretch[midi as usize] / 1200.0);
+        let cents = 1200.0 * log2_sym(locked_pitch / target_hz);
+
+        if midi == CFG.last_midi { CFG.lock_frames += 1; } else { CFG.last_midi = midi; CFG.lock_frames = 1; }
+
+        let phase_inc = 2.0 * PI * (locked_pitch - target_hz) * (256.0 / CFG.sample_rate);
+        CFG.pll_phase += phase_inc;
+        if CFG.pll_phase > PI { CFG.pll_phase -= 2.0 * PI; }
+        if CFG.pll_phase < -PI { CFG.pll_phase += 2.0 * PI; }
+
+        let status: u32 = if CFG.lock_frames >= 2 { 2 } else { 1 };
+        let confidence = (CFG.lock_frames as f32).min(10.0);
+
+        MEM.stats[0] = scrub_f32(locked_pitch);
+        MEM.stats[1] = scrub_f32(cents);
+        MEM.stats[2] = confidence;
+        MEM.stats[3] = f32::from_bits(midi as u32);
+        MEM.stats[4] = scrub_f32(peak_snr);
+        MEM.stats[5] = scrub_f32(b_val);
+        MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
+        MEM.stats[7] = f32::from_bits(status);
+        MEM.stats[8] = cos_f32(CFG.pll_phase);
+        MEM.stats[9] = sin_f32(CFG.pll_phase);
+        MEM.stats[10] = target_hz;
+        MEM.stats[11] = 0.0;
+
+        status as i32
+    }
+}

@@ -1,0 +1,199 @@
+// Layer 2 module: AudioContext, AudioWorklet, Worker orchestration, and
+// Coalesced Edge-Triggered Atomics.waitAsync Doorbell (replaces setInterval polling).
+import { AppState, Globals } from './state.js';
+import { Watchdog } from './math.js';
+import { $, showInfoToast } from './utils.js';
+import { syncSettingsToWasm, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth } from './wasm.js';
+import { refreshCanvasElements, updateMaestroUI, drawGraph } from './render.js';
+
+export function startDoorbellListener(onDataVersion) {
+    if (!Globals.uiI32) return () => {};
+    let active = true;
+
+    const listen = async () => {
+        while (active && Globals.uiI32) {
+            if (typeof Atomics.waitAsync === 'function') {
+                const res = Atomics.waitAsync(Globals.uiI32, 101, 0);
+                if (res.async) await res.value;
+            } else {
+                await new Promise((r) => setTimeout(r, 16));
+            }
+            if (!active || !Globals.uiI32) break;
+
+            // Re-arm doorbell BEFORE draining so concurrent worker writes never get missed
+            Atomics.store(Globals.uiI32, 101, 0);
+
+            const ver = Atomics.load(Globals.uiI32, 100);
+            if (ver !== Globals.lastUiFrame) {
+                Globals.lastUiFrame = ver;
+                Globals.workerFramesCompleted++;
+                Globals.workerWatchdogTime = performance.now();
+                if (typeof onDataVersion === 'function') onDataVersion(ver);
+            }
+        }
+    };
+
+    listen();
+    return () => {
+        active = false;
+        if (Globals.uiI32) {
+            Atomics.store(Globals.uiI32, 101, 1);
+            Atomics.notify(Globals.uiI32, 101, 1);
+        }
+    };
+}
+
+export function spawnWorker(sampleRate = 44100) {
+    return new Promise((resolve, reject) => {
+        if (typeof SharedArrayBuffer === 'undefined') {
+            return reject(new Error('SharedArrayBuffer unavailable. Enable COOP/COEP headers.'));
+        }
+        // 300 KB UI SAB covers control registers (0..1000) + harmonic X-ray buffer (65550+)
+        Globals.uiSab = new SharedArrayBuffer(300 * 1024);
+        Globals.uiI32 = new Int32Array(Globals.uiSab);
+        Globals.uiF32 = new Float32Array(Globals.uiSab);
+        Globals.ringSab = new SharedArrayBuffer(64 + 65536 * 4);
+
+        const worker = new Worker('./worker.js', { type: 'module' });
+        Globals.tunerWorker = worker;
+
+        worker.onmessage = (e) => {
+            if (e.data.type === 'READY') {
+                Globals.isWorkerReady = true;
+                Globals.workerWatchdogTime = performance.now();
+                const build = $('wasm-build');
+                if (build) build.innerText = `WASM v${e.data.buildVersion}`;
+                syncSettingsToWasm();
+                syncStretchToWasm();
+                syncMapToWasm();
+                resolve(worker);
+            } else if (e.data.type === 'ERROR') {
+                reject(new Error(e.data.error));
+            }
+        };
+        worker.onerror = (err) => reject(new Error(err.message || 'Worker boot failed'));
+        worker.postMessage({ type: 'INIT', uiSab: Globals.uiSab, ringSab: Globals.ringSab, sampleRate, wasmUrl: './engine.wasm' });
+    });
+}
+
+export async function startSystem(onDataVersion) {
+    if (Globals.isInitializing || Globals.activeSource) return;
+    Globals.isInitializing = true;
+    try {
+        if (!Globals.audioCtx) {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            Globals.audioCtx = new Ctx({ latencyHint: 'interactive' });
+        }
+        if (Globals.audioCtx.state === 'suspended') await Globals.audioCtx.resume();
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        });
+        Globals.micStream = stream;
+
+        await spawnWorker(Globals.audioCtx.sampleRate);
+        await Globals.audioCtx.audioWorklet.addModule('./worklet.js');
+
+        const source = Globals.audioCtx.createMediaStreamSource(stream);
+        const gain = Globals.audioCtx.createGain();
+        const gainSl = $('gainSlider');
+        gain.gain.value = gainSl ? (parseFloat(gainSl.value) || 1.0) : 1.0;
+
+        const worklet = new AudioWorkletNode(Globals.audioCtx, 'maestro-capture-processor', {
+            processorOptions: { ringSab: Globals.ringSab }
+        });
+
+        // Strictly NO connection to audioCtx.destination (never plays mic to speaker)
+        source.connect(gain);
+        gain.connect(worklet);
+
+        Globals.activeSource = source;
+        Globals.gainNode = gain;
+        Globals.workletNode = worklet;
+
+        refreshCanvasElements();
+        Globals.doorbellStop = startDoorbellListener(onDataVersion);
+        Globals.isLooping = true;
+        Globals.fpsLastTime = performance.now();
+        Globals.loopFrameId = requestAnimationFrame(tickMain);
+    } catch (err) {
+        showInfoToast('AUDIO INIT FAILED', err.message || String(err), 4000, true);
+        stopAudio();
+        throw err;
+    } finally {
+        Globals.isInitializing = false;
+    }
+}
+
+export function stopAudio() {
+    Globals.isLooping = false;
+    if (Globals.loopFrameId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(Globals.loopFrameId);
+        Globals.loopFrameId = null;
+    }
+    if (typeof Globals.doorbellStop === 'function') {
+        Globals.doorbellStop();
+        Globals.doorbellStop = null;
+    }
+    if (Globals.activeSource) { try { Globals.activeSource.disconnect(); } catch (e) {} Globals.activeSource = null; }
+    if (Globals.gainNode) { try { Globals.gainNode.disconnect(); } catch (e) {} Globals.gainNode = null; }
+    if (Globals.workletNode) { try { Globals.workletNode.disconnect(); } catch (e) {} Globals.workletNode = null; }
+    if (Globals.micStream) {
+        try { Globals.micStream.getTracks().forEach((t) => t.stop()); } catch (e) {}
+        Globals.micStream = null;
+    }
+    if (Globals.tunerWorker) {
+        try { Globals.tunerWorker.postMessage({ type: 'STOP' }); Globals.tunerWorker.terminate(); } catch (e) {}
+        Globals.tunerWorker = null;
+    }
+    Globals.isWorkerReady = false;
+}
+
+export function tickMain(now = performance.now()) {
+    if (Globals.uiI32 && Globals.uiF32) {
+        const frameVer = Atomics.load(Globals.uiI32, 100);
+        if (frameVer !== Globals.lastUiFrame) {
+            Globals.lastUiFrame = frameVer;
+            Globals.workerFramesCompleted++;
+            Globals.workerWatchdogTime = now;
+        }
+
+        const curveVer = Atomics.exchange(Globals.uiI32, 102, 0);
+        if (curveVer > 0 && curveVer !== Globals.lastCurveVersion) {
+            Globals.lastCurveVersion = curveVer;
+            Globals.forceGraphRedraw = true;
+        }
+
+        if (Globals.forceLayoutUpdate) {
+            const w = typeof document !== 'undefined' ? document.body.clientWidth : 800;
+            const h = typeof document !== 'undefined' ? document.body.clientHeight : 600;
+            Globals.uiI32[501] = w;
+            Globals.uiI32[502] = h;
+            Atomics.add(Globals.uiI32, 500, 1);
+            Globals.forceLayoutUpdate = false;
+        }
+
+        updateMaestroUI();
+        if (Globals.forceGraphRedraw) drawGraph();
+
+        if (AppState.isFpsEnabled) {
+            Globals.fpsFrameCount++;
+            if (now - Globals.fpsLastTime >= 1000) {
+                const fpsEl = $('fps-display');
+                const health = verifyMemoryHealth();
+                if (fpsEl) fpsEl.innerText = `${Globals.fpsFrameCount} FPS | HC: ${health.ok ? 'PASS' : health.reason}`;
+                Globals.fpsFrameCount = 0;
+                Globals.fpsLastTime = now;
+            }
+        }
+
+        if (Globals.activeSource && Watchdog.isStalled(Globals.workerWatchdogTime, now, 4000)) {
+            const tel = $('telemetry-overlay');
+            if (tel) tel.innerText = '[WATCHDOG: WORKER HEARTBEAT STALLED]';
+        }
+    }
+
+    if (Globals.isLooping && typeof requestAnimationFrame === 'function') {
+        Globals.loopFrameId = requestAnimationFrame(tickMain);
+    }
+}

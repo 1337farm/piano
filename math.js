@@ -1,0 +1,163 @@
+// Leaf math & physics module: zero internal imports
+// Preserves Dan's organic 0.11344 needle easing constant.
+
+export const NEEDLE_EASING = 0.11344;
+
+export const AcousticMath = {
+    midiToFreq(midi, refPitch = 440) {
+        return refPitch * Math.pow(2, (midi - 69) / 12);
+    },
+
+    freqToMidi(freq, refPitch = 440) {
+        if (!freq || freq <= 0) return 0;
+        return 69 + 12 * Math.log2(freq / refPitch);
+    },
+
+    centsBetween(actualHz, targetHz) {
+        if (!actualHz || !targetHz || actualHz <= 0 || targetHz <= 0) return 0;
+        return 1200 * Math.log2(actualHz / targetHz);
+    },
+
+    getOverpullMultiplier(midi) {
+        if (midi < 40) return 0.18;       // Bass wound strings
+        if (midi <= 80) return 0.25;      // Midrange / tenor
+        return 0.30;                      // Treble high-tension
+    },
+
+    calculateRawOverpull(measuredCents, midi, maxLimit = 25.0) {
+        const mult = AcousticMath.getOverpullMultiplier(midi);
+        const raw = -measuredCents * mult;
+        return Math.max(-maxLimit, Math.min(maxLimit, raw));
+    },
+
+    smoothCurve(arr, passes = 2) {
+        const out = Float32Array.from(arr);
+        const n = out.length;
+        for (let p = 0; p < passes; p++) {
+            const prev = Float32Array.from(out);
+            for (let i = 1; i < n - 1; i++) {
+                out[i] = 0.25 * prev[i - 1] + 0.5 * prev[i] + 0.25 * prev[i + 1];
+            }
+        }
+        return out;
+    },
+
+    validateAnchors(calibratedNotes) {
+        const warnings = [];
+        if (!calibratedNotes || typeof calibratedNotes !== 'object') return warnings;
+        const keys = Object.keys(calibratedNotes).map(Number).filter((k) => k >= 21 && k <= 108).sort((a, b) => a - b);
+        for (let i = 1; i < keys.length; i++) {
+            const prev = calibratedNotes[keys[i - 1]];
+            const curr = calibratedNotes[keys[i]];
+            if (typeof prev === 'number' && typeof curr === 'number' && Math.abs(curr - prev) > 20) {
+                warnings.push(`Large jump between MIDI ${keys[i - 1]} and ${keys[i]}`);
+            }
+        }
+        return warnings;
+    }
+};
+
+export const InharmonicityMath = {
+    defaultB(midi) {
+        const clamped = Math.max(21, Math.min(108, midi));
+        return 0.00018 * Math.pow(2, (clamped - 69) * 0.085);
+    },
+
+    calculateStretchProfile(calibratedNotes = {}, isPure12th = false, stretchMultiplier = 1.0) {
+        const bArray = new Float32Array(128);
+        const keys = Object.keys(calibratedNotes || {})
+            .map(Number)
+            .filter((k) => k >= 21 && k <= 108 && calibratedNotes[k] > 0)
+            .sort((a, b) => a - b);
+
+        for (let m = 21; m <= 108; m++) {
+            let b;
+            if (keys.length === 0) {
+                b = InharmonicityMath.defaultB(m);
+            } else if (keys.length === 1) {
+                b = calibratedNotes[keys[0]];
+            } else if (m <= keys[0]) {
+                b = calibratedNotes[keys[0]];
+            } else if (m >= keys[keys.length - 1]) {
+                b = calibratedNotes[keys[keys.length - 1]];
+            } else {
+                let k1 = keys[0], k2 = keys[keys.length - 1];
+                for (let i = 0; i < keys.length - 1; i++) {
+                    if (keys[i] <= m && keys[i + 1] >= m) {
+                        k1 = keys[i];
+                        k2 = keys[i + 1];
+                        break;
+                    }
+                }
+                if (k1 === k2) b = calibratedNotes[k1];
+                else {
+                    const pct = (m - k1) / (k2 - k1);
+                    b = Math.exp(Math.log(calibratedNotes[k1]) + pct * (Math.log(calibratedNotes[k2]) - Math.log(calibratedNotes[k1])));
+                }
+            }
+            const pureScale = isPure12th ? 1.12 : 1.0;
+            bArray[m] = b * pureScale * stretchMultiplier;
+        }
+        return bArray;
+    }
+};
+
+export const TensionMath = {
+    interpolate(sparseMap = {}) {
+        const out = new Float32Array(128);
+        const keys = Object.keys(sparseMap || {})
+            .map(Number)
+            .filter((k) => k >= 21 && k <= 108 && Number.isFinite(sparseMap[k]))
+            .sort((a, b) => a - b);
+
+        if (keys.length === 0) return out;
+        for (let m = 21; m <= 108; m++) {
+            if (m <= keys[0]) out[m] = sparseMap[keys[0]];
+            else if (m >= keys[keys.length - 1]) out[m] = sparseMap[keys[keys.length - 1]];
+            else {
+                let k1 = keys[0], k2 = keys[keys.length - 1];
+                for (let i = 0; i < keys.length - 1; i++) {
+                    if (keys[i] <= m && keys[i + 1] >= m) {
+                        k1 = keys[i];
+                        k2 = keys[i + 1];
+                        break;
+                    }
+                }
+                const pct = k2 === k1 ? 0 : (m - k1) / (k2 - k1);
+                out[m] = sparseMap[k1] + pct * (sparseMap[k2] - sparseMap[k1]);
+            }
+        }
+        return out;
+    }
+};
+
+export const GraphMath = {
+    getMaxCents(dataset = [], floor = 30) {
+        let maxAbs = floor;
+        for (let i = 0; i < dataset.length; i++) {
+            const v = Math.abs(dataset[i] || 0);
+            if (Number.isFinite(v) && v > maxAbs) maxAbs = v;
+        }
+        return Math.ceil((maxAbs * 1.15) / 5) * 5;
+    },
+
+    centsToY(cents, height, maxCents = 50) {
+        const safeMax = maxCents > 0 ? maxCents : 50;
+        const clamped = Math.max(-safeMax, Math.min(safeMax, cents || 0));
+        return (height / 2) * (1 - clamped / safeMax);
+    }
+};
+
+export const UiPhysics = {
+    easing: NEEDLE_EASING,
+    stepNeedle(currentCents, targetCents) {
+        if (!Number.isFinite(targetCents)) return currentCents;
+        return currentCents + (targetCents - currentCents) * NEEDLE_EASING;
+    }
+};
+
+export const Watchdog = {
+    isStalled(lastHeartbeatMs, nowMs, timeoutMs = 2500) {
+        return (nowMs - lastHeartbeatMs) > timeoutMs;
+    }
+};

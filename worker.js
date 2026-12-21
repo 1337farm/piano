@@ -1,0 +1,135 @@
+// Background DSP Web Worker: runs engine.wasm over SharedArrayBuffer,
+// signals main thread via Edge-Triggered Atomic Doorbell (Atomics.waitAsync),
+// and runs periodic canary-guarded PTR_HEALTH round-trip verification.
+
+const RING_SIZE = 65536;
+const RING_MASK = RING_SIZE - 1;
+const CANARY_MAGIC = 0xDEADBEEF;
+
+let wasm = null;
+let memF32 = null;
+let memI32 = null;
+let memU32 = null;
+let uiI32 = null;
+let uiF32 = null;
+let ringCtrlI32 = null;
+let ringF32 = null;
+let lastSettingsVer = -1;
+let lastRingHead = 0;
+let frameCounter = 0;
+let running = false;
+
+self.onmessage = async (e) => {
+    const msg = e.data;
+    if (msg.type === 'INIT') {
+        try {
+            uiI32 = new Int32Array(msg.uiSab);
+            uiF32 = new Float32Array(msg.uiSab);
+            ringCtrlI32 = new Int32Array(msg.ringSab, 0, 16);
+            ringF32 = new Float32Array(msg.ringSab, 64, RING_SIZE);
+
+            const res = await fetch(msg.wasmUrl || './engine.wasm');
+            const bytes = await res.arrayBuffer();
+            const { instance } = await WebAssembly.instantiate(bytes, {});
+            wasm = instance.exports;
+
+            const buf = wasm.memory.buffer;
+            memF32 = new Float32Array(buf);
+            memI32 = new Int32Array(buf);
+            memU32 = new Uint32Array(buf);
+
+            wasm.init();
+            if (msg.sampleRate) wasm.set_sample_rate(msg.sampleRate);
+            wasm.calculate_optimal_curve();
+            copyStretchToUi();
+
+            Atomics.store(uiI32, 752, CANARY_MAGIC | 0);
+            self.postMessage({ type: 'READY', buildVersion: wasm.get_build_version() });
+            running = true;
+            dspLoop();
+        } catch (err) {
+            self.postMessage({ type: 'ERROR', error: err.message });
+        }
+    } else if (msg.type === 'STOP') {
+        running = false;
+    }
+};
+
+function copyStretchToUi() {
+    const stretchIdx = wasm.get_ptr_stretch() >>> 2;
+    for (let m = 0; m < 128; m++) uiF32[200 + m] = memF32[stretchIdx + m];
+    Atomics.add(uiI32, 102, 1);
+}
+
+function syncCommandsFromUi() {
+    const settingsVer = Atomics.load(uiI32, 400);
+    if (settingsVer !== lastSettingsVer) {
+        lastSettingsVer = settingsVer;
+        wasm.set_ref_pitch(uiF32[401] || 440.0);
+        wasm.set_params(uiF32[406] || 12, uiF32[407] || 0.85, uiF32[408] || 25, uiF32[409] || 10, (uiF32[410] || 30) | 0);
+        wasm.set_transient_params(uiF32[411] || 15, uiF32[412] || 0.25);
+        wasm.set_noise_params(uiF32[413] || 0.001, uiF32[414] || 0.02, uiF32[415] || 0.0005, uiF32[416] || 0.02, uiF32[417] || 0.15);
+        wasm.set_env_reset(uiF32[418] || 6.0);
+        wasm.set_pure12(uiI32[440] || 0);
+        for (let i = 0; i < 12; i++) wasm.set_temperament_offset(i, uiF32[110 + i] || 0);
+        wasm.calculate_optimal_curve();
+        copyStretchToUi();
+    }
+
+    const curveCmd = Atomics.exchange(uiI32, 600, 0);
+    if (curveCmd === 1) {
+        for (let m = 21; m <= 108; m++) wasm.set_b_value(m, uiF32[601 + m] || 0.00018);
+        wasm.calculate_optimal_curve();
+        copyStretchToUi();
+    }
+}
+
+function runHealthCheck() {
+    const healthIdx = wasm.get_ptr_health() >>> 2;
+    const probe = 1.25 + ((frameCounter & 15) * 0.5);
+    uiF32[750] = probe;
+    memF32[healthIdx] = probe;
+    const canaryOk = wasm.health_check();
+    uiF32[751] = memF32[healthIdx + 1];
+    Atomics.store(uiI32, 752, canaryOk === 1 ? (CANARY_MAGIC | 0) : 0);
+}
+
+function dspLoop() {
+    if (!running || !wasm) return;
+
+    syncCommandsFromUi();
+
+    const head = Atomics.load(ringCtrlI32, 0);
+    const delta = (head - lastRingHead) & 0x7FFFFFFF;
+    if (delta >= 256) {
+        const wasmRingIdx = wasm.get_ptr_ring_buf() >>> 2;
+        const start = lastRingHead;
+        for (let i = 0; i < delta && i < RING_SIZE; i++) {
+            const pos = (start + i) & RING_MASK;
+            memF32[wasmRingIdx + pos] = ringF32[pos];
+        }
+        lastRingHead = head;
+
+        wasm.process_audio(head & RING_MASK);
+
+        const statsIdx = wasm.get_ptr_stats() >>> 2;
+        for (let i = 0; i < 12; i++) {
+            if (i === 3 || i === 6 || i === 7) uiI32[i] = memI32[statsIdx + i];
+            else uiF32[i] = memF32[statsIdx + i];
+        }
+
+        const harmIdx = wasm.get_ptr_harmonics() >>> 2;
+        for (let i = 0; i < 48; i++) uiF32[65550 + i] = memF32[harmIdx + i];
+
+        frameCounter++;
+        if ((frameCounter & 15) === 0) runHealthCheck();
+
+        // Monotonic DATA_VERSION bump + Edge-Triggered Atomic Doorbell (0 -> 1)
+        Atomics.add(uiI32, 100, 1);
+        if (Atomics.compareExchange(uiI32, 101, 0, 1) === 0) {
+            Atomics.notify(uiI32, 101, 1);
+        }
+    }
+
+    setTimeout(dspLoop, 8);
+}
