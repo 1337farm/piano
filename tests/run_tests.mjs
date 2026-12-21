@@ -452,6 +452,22 @@ await test('server.js enforces COOP/COEP/CORP cross-origin isolation headers', a
   assert.ok(serverSrc.includes('Cross-Origin-Resource-Policy') && serverSrc.includes('cross-origin'));
 });
 
+await test('remediation regressions: server traversal, worker zero params, Haversine clamp, PLL re=0', async () => {
+  const serverSrc = await fs.readFile(path.join(ROOT, 'server.js'), 'utf8');
+  assert.ok(serverSrc.includes('__dirname + path.sep'), 'sibling-prefix traversal guard present');
+  assert.ok(serverSrc.includes('decodeURIComponent'), 'URI decoding guarded');
+
+  const workerSrc = await fs.readFile(path.join(ROOT, 'worker.js'), 'utf8');
+  assert.ok(workerSrc.includes('Number.isFinite(v) ? v : defVal'), 'explicit 0 param values preserved when settingsVer > 0');
+
+  const crmSrc = await fs.readFile(path.join(ROOT, 'crm.js'), 'utf8');
+  assert.ok(!crmSrc.includes('onchange="CRM.'), 'no inline JS handler string interpolation in crm.js');
+  assert.ok(Number.isFinite(getDistance(0, 0, 0, 180)), 'antipodal Haversine returns finite distance');
+
+  const renderSrc = await fs.readFile(path.join(ROOT, 'render.js'), 'utf8');
+  assert.ok(renderSrc.includes('Number.isFinite(Globals.uiF32[8])'), 'pllRe === 0 preserved at 90 deg phase');
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
