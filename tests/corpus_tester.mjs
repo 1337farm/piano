@@ -53,6 +53,15 @@ const NOTE_MAP = {
 // Supports filenames from Salamander, Kawai Upright, UIowa Steinway, Meta Open Sound, Splendid Grand, etc.
 export function parseNoteFromFilename(filename, packName = '') {
   const stem = path.basename(filename, path.extname(filename));
+  const midiMatch = stem.match(/^S-Upright[_\s]+(\d{2,3})$/i);
+  if (midiMatch) {
+    const midi = parseInt(midiMatch[1], 10);
+    if (midi >= 21 && midi <= 108) {
+      const NAMES = ['C', 'Cs', 'D', 'Ds', 'E', 'F', 'Fs', 'G', 'Gs', 'A', 'As', 'B'];
+      const oct = Math.floor(midi / 12) - 1;
+      return { note: `${NAMES[midi % 12]}${oct}`, midi, hz: 440 * Math.pow(2, (midi - 69) / 12) };
+    }
+  }
   const patterns = [
     /^([A-G][sb#]?)([0-8])(?:v[HL]|_.*)?$/i,                     // A4, Ds4_v01, A0vH, C4_pp
     /^INSPiano_Vel\d+_([A-G][sb#]?)([0-8])_\d+$/i,              // INSPiano_Vel03_A4_01
