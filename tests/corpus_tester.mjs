@@ -129,19 +129,39 @@ function streamThroughEngine(wasm, mem, samples, sampleRate, mode = 'modal') {
   const ring = new Float32Array(mem.buffer, wasm.get_ptr_ring_buf(), 65536);
   ring.fill(0);
 
+  let peakRms = 0;
+  if (mode === 'sustain') {
+    for (let p = 0; p + 2048 <= samples.length; p += 2048) {
+      let e = 0;
+      for (let i = 0; i < 2048; i++) { const v = samples[p + i]; e += v * v; }
+      const r = Math.sqrt(e / 2048);
+      if (r > peakRms) peakRms = r;
+    }
+  }
+  const sustainFloor = peakRms * Math.pow(10, -24 / 20);
+
   let head = 0;
+  let winE = 0;
+  let winN = 0;
+  const minPos = 16384;
   const votes = new Map(); // midi -> { count, best }
   for (let pos = 0; pos < samples.length; pos += 128) {
     const end = Math.min(pos + 128, samples.length);
     for (let i = pos; i < end; i++) {
-      ring[head] = samples[i];
+      const v = samples[i];
+      ring[head] = v;
       head = (head + 1) & 65535;
+      winE += v * v;
+      winN++;
     }
-    if (pos >= 16384 && pos % 2048 === 0) {
+    if (pos >= minPos && pos % 2048 === 0) {
+      const rms = winN > 0 ? Math.sqrt(winE / winN) : 0;
+      winE = 0; winN = 0;
+      const activeOk = mode !== 'sustain' || rms >= sustainFloor || pos <= 28672;
       const status = wasm.process_audio(head);
       const sf = new Float32Array(mem.buffer, wasm.get_ptr_stats(), 12);
       const si = new Int32Array(mem.buffer, wasm.get_ptr_stats(), 12);
-      if (status >= 2 && sf[0] > 0) {
+      if (activeOk && status >= 2 && sf[0] > 0) {
         const midi = si[3];
         const entry = votes.get(midi) || { count: 0, best: null };
         entry.count += mode === 'energy' ? (rms + 1e-6) : 1;
@@ -222,7 +242,7 @@ async function main() {
       }
       total++;
       const { sampleRate, samples } = loadWav(await fs.readFile(path.join(pDir, file)));
-      const best = streamThroughEngine(wasm, mem, samples, sampleRate);
+      const best = streamThroughEngine(wasm, mem, samples, sampleRate, opts.mode);
       const reg = getRegister(target.midi);
       const rs = registerStats.get(reg) || { total: 0, hits: 0 };
       rs.total++;
