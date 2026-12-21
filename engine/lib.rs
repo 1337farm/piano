@@ -436,12 +436,13 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let min_bin = (24.0 / bin_hz) as usize;
         let max_bin = ((4700.0 / bin_hz) as usize).min(HALF_FFT - 2);
 
-        // 1. Collect top 4 distinct tonal spectral peaks (>= 4 bins apart)
-        //    Prevents single-peak anchoring failures under 60 Hz AC hum or soft Vel01 room rumble.
-        let mut top_bins = [0usize; 4];
-        let mut top_dbs = [-150.0f32; 4];
-        let mut top_snrs = [0.0f32; 4];
-        let mut top_scores = [-999.0f32; 4];
+        // 1. Collect top 8 distinct tonal spectral peaks (>= 4 bins apart)
+        //    Prevents single-peak anchoring failures under 50/60 Hz AC hum + harmonics or Vel01 room rumble.
+        const TOP_K: usize = 8;
+        let mut top_bins = [0usize; TOP_K];
+        let mut top_dbs = [-150.0f32; TOP_K];
+        let mut top_snrs = [0.0f32; TOP_K];
+        let mut top_scores = [-999.0f32; TOP_K];
         let mut top_cnt = 0usize;
 
         for k in min_bin..max_bin {
@@ -471,12 +472,12 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         }
                     }
                     if !dup {
-                        if top_cnt < 4 {
+                        if top_cnt < TOP_K {
                             top_bins[top_cnt] = k; top_dbs[top_cnt] = db; top_snrs[top_cnt] = snr; top_scores[top_cnt] = score;
                             top_cnt += 1;
                         } else {
                             let mut min_j = 0usize;
-                            for j in 1..4 { if top_scores[j] < top_scores[min_j] { min_j = j; } }
+                            for j in 1..TOP_K { if top_scores[j] < top_scores[min_j] { min_j = j; } }
                             if score > top_scores[min_j] {
                                 top_bins[min_j] = k; top_dbs[min_j] = db; top_snrs[min_j] = snr; top_scores[min_j] = score;
                             }
@@ -515,7 +516,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             for j in 0..top_cnt {
                 if j == best_p { continue; }
                 let fj = (top_bins[j] as f32) * bin_hz;
-                if fj > 135.0 && top_dbs[j] > top_dbs[best_p] - max_drop && top_scores[j] > alt_score {
+                let is_hum_2x = (fj > 97.5 && fj < 102.5) || (fj > 117.5 && fj < 122.5);
+                if fj > 135.0 && !is_hum_2x && top_dbs[j] > top_dbs[best_p] - max_drop && top_scores[j] > alt_score {
                     alt_score = top_scores[j];
                     alt_p = j;
                 }
@@ -529,6 +531,38 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let peak_db = top_dbs[best_p];
         let peak_snr = top_snrs[best_p];
         let peak_freq = refine_peak_bin(peak_bin) * bin_hz;
+
+        // Pure 50/60 Hz AC mains hum gate: both 50.0 Hz (between G1=49.0 and G#1=51.9) and
+        // 60.0 Hz (between A#1=58.3 and B1=61.7) fall in dead zones between piano keys.
+        // Reject if peak is within ±1.2 Hz of 50/60 Hz and lacks odd piano harmonics (n=3, 5).
+        let is_exact_mains = (peak_freq > 48.8 && peak_freq < 51.2) || (peak_freq > 58.8 && peak_freq < 61.2);
+        if is_exact_mains {
+            let mut has_odd_piano = false;
+            for mult in [3.0f32, 5.0f32] {
+                let fk = ((peak_freq * mult) / bin_hz) as usize;
+                let lo = fk.saturating_sub(4).max(min_bin);
+                let hi = (fk + 4).min(HALF_FFT - 2);
+                for kk in lo..=hi {
+                    if MEM.fft_mag[kk] > peak_db - 22.0 && local_prominence(kk) >= 6.0 {
+                        has_odd_piano = true;
+                        break;
+                    }
+                }
+                if has_odd_piano { break; }
+            }
+            if !has_odd_piano {
+                MEM.stats[0] = 0.0;
+                MEM.stats[1] = 0.0;
+                MEM.stats[2] = 0.0;
+                MEM.stats[3] = f32::from_bits(0u32);
+                MEM.stats[4] = 0.0;
+                MEM.stats[5] = 0.0;
+                MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
+                MEM.stats[7] = f32::from_bits(0u32);
+                CFG.lock_frames = 0;
+                return 0;
+            }
+        }
 
         // 2. Determine fundamental estimate (f0_refined) & best B prior
         let mut f0_refined = peak_freq;
