@@ -459,7 +459,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     } else {
                         0.0
                     };
-                    let score = db + 0.85 * prom + treble_boost;
+                    let score = db + 0.85 * prom.min(28.0) + treble_boost;
                     let mut dup = false;
                     for j in 0..top_cnt {
                         let diff = if k > top_bins[j] { k - top_bins[j] } else { top_bins[j] - k };
@@ -507,7 +507,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             if top_scores[j] > top_scores[best_p] { best_p = j; }
         }
         let p0_freq = (top_bins[best_p] as f32) * bin_hz;
-        let is_ac_hum = (p0_freq > 57.5 && p0_freq < 62.5) || (p0_freq > 48.0 && p0_freq < 52.0);
+        let is_ac_hum = (p0_freq > 58.8 && p0_freq < 61.2) || (p0_freq > 48.8 && p0_freq < 51.2);
         let is_sub_rumble = p0_freq < 52.0;
         if is_ac_hum || is_sub_rumble {
             let mut alt_p = best_p;
