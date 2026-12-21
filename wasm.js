@@ -46,13 +46,15 @@ export function syncMapToWasm() {
     } else if (keys.length === 1) {
         for (let i = 21; i <= 108; i++) denseB[i] = AppState.initialTensionMap[keys[0]];
     } else {
+        let seg = 0;
         for (let i = 21; i <= 108; i++) {
             if (i <= keys[0]) denseB[i] = AppState.initialTensionMap[keys[0]];
             else if (i >= keys[keys.length - 1]) denseB[i] = AppState.initialTensionMap[keys[keys.length - 1]];
             else {
-                const k1 = keys.slice().reverse().find((k) => k <= i);
-                const k2 = keys.find((k) => k >= i);
-                if (k1 === k2) denseB[i] = AppState.initialTensionMap[k1];
+                while (seg + 1 < keys.length && keys[seg + 1] <= i) seg++;
+                const k1 = keys[seg];
+                const k2 = keys[seg + 1];
+                if (k1 === i || k1 === k2) denseB[i] = AppState.initialTensionMap[k1];
                 else {
                     const b1 = Math.log(AppState.initialTensionMap[k1]);
                     const b2 = Math.log(AppState.initialTensionMap[k2]);

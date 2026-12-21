@@ -176,11 +176,6 @@ fn sqrt_f32(x: f32) -> f32 {
     g
 }
 
-fn log10_db(mag: f32) -> f32 {
-    if mag <= 1e-12 { return -150.0; }
-    6.0205999 * log2_sym(mag)
-}
-
 #[no_mangle] pub extern "C" fn get_build_version() -> i32 { 201 }
 #[no_mangle] pub extern "C" fn get_ptr_unroll() -> usize { unsafe { (&raw const MEM.unroll) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_fft_mag() -> usize { unsafe { (&raw const MEM.fft_mag) as usize } }
@@ -334,12 +329,58 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
 
 fn perform_fft() {
     unsafe {
+        let fft_re = (&raw mut MEM.fft_re).cast::<f32>();
+        let fft_im = (&raw mut MEM.fft_im).cast::<f32>();
+        let bitrev = (&raw const MEM.bitrev).cast::<u32>();
+        let unroll = (&raw const MEM.unroll).cast::<f32>();
+        let hann = (&raw const MEM.hann).cast::<f32>();
+        let cos_tbl = (&raw const MEM.cos_tbl).cast::<f32>();
+        let sin_tbl = (&raw const MEM.sin_tbl).cast::<f32>();
+        let fft_mag = (&raw mut MEM.fft_mag).cast::<f32>();
+        let noise_floor = (&raw mut MEM.noise_floor).cast::<f32>();
+
         for i in 0..FFT_SIZE {
-            let rev = MEM.bitrev[i] as usize;
-            MEM.fft_re[rev] = scrub_f32(MEM.unroll[i] * MEM.hann[i]);
-            MEM.fft_im[rev] = 0.0;
+            let rev = *bitrev.add(i) as usize;
+            *fft_re.add(rev) = scrub_f32(*unroll.add(i) * *hann.add(i));
+            *fft_im.add(rev) = 0.0;
         }
-        let mut len = 2usize;
+
+        // Stage len=2 fast path: twiddle is (1, 0), input imag is 0
+        let mut i = 0usize;
+        while i < FFT_SIZE {
+            let a = *fft_re.add(i);
+            let b = *fft_re.add(i + 1);
+            *fft_re.add(i) = a + b;
+            *fft_re.add(i + 1) = a - b;
+            i += 2;
+        }
+
+        // Stage len=4 fast path: twiddles are (1, 0) and (0, -1)
+        let mut i = 0usize;
+        while i < FFT_SIZE {
+            let u0r = *fft_re.add(i);
+            let u0i = *fft_im.add(i);
+            let v0r = *fft_re.add(i + 2);
+            let v0i = *fft_im.add(i + 2);
+            *fft_re.add(i) = u0r + v0r;
+            *fft_im.add(i) = u0i + v0i;
+            *fft_re.add(i + 2) = u0r - v0r;
+            *fft_im.add(i + 2) = u0i - v0i;
+
+            let u1r = *fft_re.add(i + 1);
+            let u1i = *fft_im.add(i + 1);
+            let v1r = *fft_re.add(i + 3);
+            let v1i = *fft_im.add(i + 3);
+            let tr = v1i;
+            let ti = -v1r;
+            *fft_re.add(i + 1) = u1r + tr;
+            *fft_im.add(i + 1) = u1i + ti;
+            *fft_re.add(i + 3) = u1r - tr;
+            *fft_im.add(i + 3) = u1i - ti;
+            i += 4;
+        }
+
+        let mut len = 8usize;
         while len <= FFT_SIZE {
             let half = len >> 1;
             let step = FFT_SIZE / len;
@@ -347,37 +388,43 @@ fn perform_fft() {
             while i < FFT_SIZE {
                 let mut k = 0usize;
                 for j in 0..half {
-                    let wr = MEM.cos_tbl[k];
-                    let wi = MEM.sin_tbl[k];
+                    let wr = *cos_tbl.add(k);
+                    let wi = *sin_tbl.add(k);
                     let u_idx = i + j;
                     let v_idx = u_idx + half;
-                    let vr = MEM.fft_re[v_idx];
-                    let vi = MEM.fft_im[v_idx];
+                    let vr = *fft_re.add(v_idx);
+                    let vi = *fft_im.add(v_idx);
                     let tr = wr * vr - wi * vi;
                     let ti = wr * vi + wi * vr;
-                    let ur = MEM.fft_re[u_idx];
-                    let ui = MEM.fft_im[u_idx];
-                    MEM.fft_re[u_idx] = ur + tr;
-                    MEM.fft_im[u_idx] = ui + ti;
-                    MEM.fft_re[v_idx] = ur - tr;
-                    MEM.fft_im[v_idx] = ui - ti;
+                    let ur = *fft_re.add(u_idx);
+                    let ui = *fft_im.add(u_idx);
+                    *fft_re.add(u_idx) = ur + tr;
+                    *fft_im.add(u_idx) = ui + ti;
+                    *fft_re.add(v_idx) = ur - tr;
+                    *fft_im.add(v_idx) = ui - ti;
                     k += step;
                 }
                 i += len;
             }
             len <<= 1;
         }
-        let norm = 2.0 / (FFT_SIZE as f32);
+
+        // Exact power-to-dB identity: 20*log10(sqrt(p)*norm) = 10*log10(p) + 20*log10(norm)
+        // Eliminates 16,384 sqrt_f32 calls (49,152 Newton-Raphson divisions) per frame.
+        const NORM_DB: f32 = -84.288398; // 20.0 * log10(2.0 / 32768.0)
+        let n_att = CFG.noise_att;
+        let n_rel = CFG.noise_rel;
+        let upd_noise = n_att > 0.0 || n_rel > 0.0;
         for i in 0..HALF_FFT {
-            let re = MEM.fft_re[i];
-            let im = MEM.fft_im[i];
-            let mag = sqrt_f32(re * re + im * im) * norm;
-            let db = log10_db(mag);
-            MEM.fft_mag[i] = db;
-            if CFG.noise_att > 0.0 || CFG.noise_rel > 0.0 {
-                let cur = MEM.noise_floor[i];
-                let alpha = if db > cur { CFG.noise_att } else { CFG.noise_rel };
-                MEM.noise_floor[i] = cur + alpha * (db - cur);
+            let re = *fft_re.add(i);
+            let im = *fft_im.add(i);
+            let pwr = re * re + im * im;
+            let db = if pwr <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr) + NORM_DB).max(-150.0) };
+            *fft_mag.add(i) = db;
+            if upd_noise {
+                let cur = *noise_floor.add(i);
+                let alpha = if db > cur { n_att } else { n_rel };
+                *noise_floor.add(i) = cur + alpha * (db - cur);
             }
         }
     }
