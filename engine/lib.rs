@@ -621,7 +621,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             }
         }
 
-        // Midrange sub-fundamental check (820..1400 Hz: e.g. B4 2nd partial or A3 4th partial)
+        // Midrange sub-fundamental check (820..1400 Hz: 1 strong lower partial suffices;
+        // 1400..2800 Hz: require >= 2 lower partials in the harmonic comb, e.g. G4's n=1,2,3 beneath a loud n=5!)
         let mut mid_sub_present = false;
         if peak_freq >= 820.0 && peak_freq < 1400.0 {
             for div in 2..=4 {
@@ -637,6 +638,31 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     }
                 }
                 if mid_sub_present { break; }
+            }
+        } else if peak_freq >= 1400.0 && peak_freq < 2800.0 {
+            for div in 4..=6 {
+                let fc = peak_freq / (div as f32);
+                if fc < 250.0 { continue; }
+                let mut lower_hits = 0i32;
+                for m_n in 1..div {
+                    let fm = fc * (m_n as f32);
+                    let cb = (fm / bin_hz) as usize;
+                    let sr = (((cb as f32) * 0.025) as usize).max(3).min(10);
+                    let lo = cb.saturating_sub(sr).max(1);
+                    let hi = (cb + sr).min(HALF_FFT - 2);
+                    let mut bk = lo;
+                    let mut bdb = -150.0f32;
+                    for kk in lo..=hi {
+                        if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
+                    }
+                    if bdb > peak_db - 24.0 && local_prominence(bk) >= 7.0 {
+                        lower_hits += 1;
+                    }
+                }
+                if lower_hits >= 3 {
+                    mid_sub_present = true;
+                    break;
+                }
             }
         }
 
@@ -751,15 +777,19 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     for kk in lo..=hi {
                         if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
                     }
-                    if local_prominence(bk) >= 5.5 && bdb > peak_db - 24.0 {
-                        f0_refined = refine_peak_bin(bk) * bin_hz;
+                    let snap_hz = refine_peak_bin(bk) * bin_hz;
+                    if local_prominence(bk) >= 5.5 && bdb > peak_db - 24.0 && (snap_hz - best_f0).abs() <= best_f0 * 0.025 {
+                        f0_refined = snap_hz;
                     }
                 }
             }
         }
 
-        // 3. Extract partials & weighted linear regression on (n^2, (f_n / n)^2)
-        let mut valid_harmonics = 0i32;
+        // 3. Extract partials & robust 1-pass IRLS weighted linear regression on (n^2, (f_n / n)^2)
+        let mut valid_harmonics = 0usize;
+        let mut p_n = [0.0f32; MAX_HARMONICS];
+        let mut p_f = [0.0f32; MAX_HARMONICS];
+        let mut p_w = [0.0f32; MAX_HARMONICS];
         let mut sw = 0.0f32;
         let mut sx = 0.0f32;
         let mut sy = 0.0f32;
@@ -792,11 +822,14 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 MEM.harmonics[base + 3] = n;
 
                 if h_snr > 12.0 && h_prom >= 5.0 && b_db > peak_db - 32.0 {
-                    valid_harmonics += 1;
                     let rel = (b_db - (peak_db - 36.0)).max(1.0);
                     let w = rel * rel * (1.0 / (0.6 + 0.1 * n));
                     let x = n * n;
                     let y = (h_freq / n) * (h_freq / n);
+                    p_n[valid_harmonics] = n;
+                    p_f[valid_harmonics] = h_freq;
+                    p_w[valid_harmonics] = w;
+                    valid_harmonics += 1;
                     sw += w; sx += w * x; sy += w * y; sxx += w * x * x; sxy += w * x * y;
                     let f_est_n = h_freq / (n * sqrt_f32(1.0 + best_b_prior * n * n));
                     f_sum_w += w;
@@ -816,8 +849,43 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         if valid_harmonics >= 2 {
             let denom = sw * sxx - sx * sx;
             if denom.abs() > 1e-6 {
-                let slope = (sw * sxy - sx * sy) / denom;
-                let intercept = (sy - slope * sx) / sw;
+                let mut slope = (sw * sxy - sx * sy) / denom;
+                let mut intercept = (sy - slope * sx) / sw;
+
+                // 1-pass IRLS outlier rejection: drop partials > 2.2% off the fitted inharmonicity line
+                // (e.g. room rumble sitting near n=1 or a stray sister-string bleed partial) and re-fit.
+                if valid_harmonics >= 4 && intercept > 500.0 {
+                    let f0_init = sqrt_f32(intercept);
+                    let b_init = {
+                        let rb = slope / intercept;
+                        if rb > 0.0 && rb < 0.05 { rb } else { best_b_prior }
+                    };
+                    let mut rsw = 0.0f32; let mut rsx = 0.0f32; let mut rsy = 0.0f32;
+                    let mut rsxx = 0.0f32; let mut rsxy = 0.0f32; let mut rin = 0usize;
+                    for i in 0..valid_harmonics {
+                        let n = p_n[i];
+                        let f_fit = n * f0_init * sqrt_f32(1.0 + b_init * n * n);
+                        if f_fit > 0.0 && (p_f[i] - f_fit).abs() <= f_fit * 0.022 {
+                            let w = p_w[i];
+                            let x = n * n;
+                            let y = (p_f[i] / n) * (p_f[i] / n);
+                            rsw += w; rsx += w * x; rsy += w * y; rsxx += w * x * x; rsxy += w * x * y;
+                            rin += 1;
+                        }
+                    }
+                    if rin >= 3 && rin < valid_harmonics {
+                        let rden = rsw * rsxx - rsx * rsx;
+                        if rden.abs() > 1e-6 {
+                            let rslope = (rsw * rsxy - rsx * rsy) / rden;
+                            let rint = (rsy - rslope * rsx) / rsw;
+                            if rint > 500.0 {
+                                slope = rslope;
+                                intercept = rint;
+                            }
+                        }
+                    }
+                }
+
                 if intercept > 500.0 {
                     let reg_pitch = sqrt_f32(intercept);
                     let ratio = reg_pitch / f0_refined;
