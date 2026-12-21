@@ -725,7 +725,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         if matched < min_m || odd_low < min_odd || odd_e < 0.25 * even_e { continue; }
                     } else {
                         if !has_f1 && matched < 3 { continue; }
-                        if !has_f1 && odd_e < 0.35 * even_e { continue; }
+                        if !has_f1 && odd_e < 0.55 * even_e { continue; }
                     }
 
                     score += 0.25 * (m as f32);
