@@ -99,60 +99,78 @@ function computeRms(samples, start, end) {
 
 export function extendSample(samples, sampleRate, targetSamples, decaySec = 0.45, xfadeMs = 35) {
   if (samples.length >= targetSamples) return samples;
-  const xfade = Math.min(Math.floor((xfadeMs / 1000) * sampleRate), Math.floor(samples.length * 0.12));
+  const xfade = Math.min(Math.floor((xfadeMs / 1000) * sampleRate), Math.floor(samples.length * 0.10));
 
-  // Sustain loop window: middle 22%..72% of the clip, snapped to rising zero crossings
-  const rawStart = Math.floor(samples.length * 0.22);
-  const rawEnd = Math.floor(samples.length * 0.72);
-  const loopStart = findRisingZeroCrossing(samples, rawStart, Math.min(512, Math.floor(samples.length * 0.05)));
+  // Energy-aware high-volume sustain plateau (skips hammer transient AND deep decay):
+  const win = Math.min(1024, Math.max(256, Math.floor(samples.length * 0.04)));
+  let peakRms = 0;
+  let peakPos = 0;
+  for (let p0 = 0; p0 + win <= samples.length; p0 += win) {
+    const r = computeRms(samples, p0, p0 + win);
+    if (r > peakRms) { peakRms = r; peakPos = p0; }
+  }
+  const sustainThresh = peakRms * Math.pow(10, -12 / 20);
+  const minAfterAttack = Math.min(Math.floor(samples.length * 0.35), Math.max(peakPos + win * 2, Math.floor(samples.length * 0.22)));
+  let rawEnd = minAfterAttack;
+  const maxEnd = Math.floor(samples.length * 0.65);
+  for (let p0 = minAfterAttack; p0 + win <= maxEnd; p0 += win) {
+    if (computeRms(samples, p0, p0 + win) >= sustainThresh) {
+      rawEnd = p0 + win;
+    } else if (rawEnd > minAfterAttack + win * 2) {
+      break;
+    }
+  }
+  if (rawEnd - minAfterAttack < Math.floor(sampleRate * 0.08)) {
+    rawEnd = Math.min(maxEnd, minAfterAttack + Math.floor(samples.length * 0.28));
+  }
+  const loopStart = findRisingZeroCrossing(samples, minAfterAttack, Math.min(512, Math.floor(samples.length * 0.05)));
   const loopEnd = findRisingZeroCrossing(samples, rawEnd, Math.min(512, Math.floor(samples.length * 0.05)));
   const loopLen = loopEnd - loopStart;
   if (loopLen <= xfade * 2) return samples;
 
+  const naturalTail = samples.subarray(loopEnd);
+  const sustainTargetLen = Math.max(loopEnd, targetSamples - naturalTail.length);
   const loopRms = computeRms(samples, loopStart, loopEnd) || 1e-6;
   const body = samples.subarray(loopStart, loopEnd);
-  const out = new Float32Array(targetSamples);
+  const out = new Float32Array(sustainTargetLen + naturalTail.length);
 
-  // 1. Copy the real attack + first sustain body verbatim (zero modification to attack transient)
-  const copyLen = Math.min(loopEnd, targetSamples);
-  out.set(samples.subarray(0, copyLen), 0);
-  let writePos = copyLen;
+  // 1. Real attack + first high-volume sustain body (verbatim)
+  out.set(samples.subarray(0, loopEnd), 0);
+  let writePos = loopEnd;
 
-  // 2. Append equal-power crossfaded sustain loops until targetSamples is filled
-  let firstIter = true;
-  while (writePos < targetSamples) {
-    // Match tail RMS of previous segment smoothly if needed
+  // 2. Splice equal-power crossfaded loops of the high-volume sustain section
+  while (writePos < sustainTargetLen) {
     const tailStart = Math.max(0, writePos - xfade);
     const tailRms = computeRms(out, tailStart, writePos) || loopRms;
-    const gain = Math.min(2.0, Math.max(0.5, tailRms / loopRms));
-
-    // Equal-power crossfade over [writePos - xfade .. writePos)
+    const gain = Math.min(1.5, Math.max(0.65, tailRms / loopRms));
     const cfStart = Math.max(0, writePos - xfade);
     const cfLen = writePos - cfStart;
     for (let i = 0; i < cfLen; i++) {
       const t = i / Math.max(1, cfLen - 1);
-      const wOut = Math.cos(t * Math.PI * 0.5);
-      const wIn = Math.sin(t * Math.PI * 0.5);
-      out[cfStart + i] = out[cfStart + i] * wOut + body[i] * gain * wIn;
+      out[cfStart + i] = out[cfStart + i] * Math.cos(t * Math.PI * 0.5) + body[i] * gain * Math.sin(t * Math.PI * 0.5);
     }
-
-    // Copy remaining non-overlapping body samples
-    const rem = Math.min(body.length - cfLen, targetSamples - writePos);
+    const rem = Math.min(body.length - cfLen, sustainTargetLen - writePos);
     for (let i = 0; i < rem; i++) {
       out[writePos + i] = body[cfLen + i] * gain;
     }
     writePos += rem;
-    if (firstIter) firstIter = false;
   }
 
-  // 3. Apply ONE smooth natural exponential decay + cosine fade to zero at the end
-  const decaySamples = Math.min(Math.floor(decaySec * sampleRate), Math.floor(targetSamples * 0.4));
-  const decayStart = targetSamples - decaySamples;
-  for (let i = 0; i < decaySamples; i++) {
-    const t = i / Math.max(1, decaySamples - 1);
-    const expEnv = Math.exp(-3.5 * t);
-    const cosZero = 0.5 * (1 + Math.cos(Math.PI * t));
-    out[decayStart + i] *= expEnv * cosZero;
+  // 3. Crossfade into the REAL natural decay tail verbatim (as if sustain pedal was held)
+  if (naturalTail.length > 0) {
+    const tailInRms = computeRms(naturalTail, 0, Math.min(naturalTail.length, Math.max(xfade, win))) || loopRms;
+    const prevRms = computeRms(out, Math.max(0, writePos - xfade), writePos) || loopRms;
+    const tGain = Math.min(1.5, Math.max(0.5, prevRms / tailInRms));
+    const cfLen = Math.min(xfade, naturalTail.length, writePos);
+    const cfStart = writePos - cfLen;
+    for (let i = 0; i < cfLen; i++) {
+      const t = i / Math.max(1, cfLen - 1);
+      out[cfStart + i] = out[cfStart + i] * Math.cos(t * Math.PI * 0.5) + naturalTail[i] * tGain * Math.sin(t * Math.PI * 0.5);
+    }
+    for (let i = cfLen; i < naturalTail.length; i++) {
+      out[writePos + (i - cfLen)] = naturalTail[i] * tGain;
+    }
+    return out.subarray(0, writePos + (naturalTail.length - cfLen));
   }
 
   return out;
