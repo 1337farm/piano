@@ -449,7 +449,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             if db > floor_db && db >= MEM.fft_mag[k - 1] && db >= MEM.fft_mag[k + 1] {
                 let prom = local_prominence(k);
                 let snr = db - MEM.noise_floor[k];
-                let min_prom = if freq > 2000.0 { 6.5 } else { 5.0 };
+                let min_prom = if freq > 2000.0 { 6.5 } else if freq < 90.0 { 8.5 } else { 5.0 };
                 if prom >= min_prom && snr >= 8.0 {
                     let treble_boost = if freq > 1800.0 {
                         (CFG.treble_comp * 64.0 * log2_sym(freq / 1800.0)).min(18.0)
@@ -566,6 +566,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     let mut odd_e = 0.0f32;
                     let mut even_e = 0.0f32;
                     let mut has_f1 = false;
+                    let mut odd_low = 0i32;
 
                     for n_i in 1..=max_n {
                         let n = n_i as f32;
@@ -587,7 +588,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         let p_snr = bdb - MEM.noise_floor[bk];
                         if p_prom >= 4.5 && p_snr >= 10.0 && bdb > peak_db - 36.0 {
                             matched += 1;
-                            if n_i == 1 && bdb > peak_db - 26.0 { has_f1 = true; }
+                            if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
+                            if n_i == 3 || n_i == 5 || n_i == 7 { odd_low += 1; }
                             let rel_db = (bdb - (peak_db - 38.0)).max(0.0);
                             if (n_i & 1) == 1 { odd_e += rel_db; } else { even_e += rel_db; }
                             // Weight partials smoothly; reward presence of fundamental slightly
@@ -605,14 +607,14 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         }
                     }
 
-                    // Structural validity gates against subharmonic hallucinations
-                    // (Prevents soft Vel01 midrange strikes like A4 + room rumble from dropping to A0/B0/C1)
+                    // Structural validity gates against subharmonic hallucinations & sympathetic sister strings
                     if m <= 36 {
-                        let min_m = if peak_freq > 250.0 { 6 } else { 4 };
-                        if matched < min_m || odd_e < 0.25 * even_e { continue; }
+                        let min_m = if peak_freq > 200.0 { 7 } else { 4 };
+                        // Reject 60/120 Hz AC hum masquerading as m=22..34 (real bass strings always excite n=3,5,7)
+                        if matched < min_m || odd_low < 1 || odd_e < 0.25 * even_e { continue; }
                     } else {
                         if !has_f1 && matched < 3 { continue; }
-                        if !has_f1 && odd_e < 0.25 * even_e { continue; }
+                        if !has_f1 && odd_e < 0.35 * even_e { continue; }
                     }
 
                     // Slight preference for higher fundamental when scores tie (prevents octave-down bias)
