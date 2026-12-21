@@ -628,16 +628,24 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             for div in 2..=4 {
                 let fc = peak_freq / (div as f32);
                 if fc < 180.0 { continue; }
-                let cb = (fc / bin_hz) as usize;
-                let lo = cb.saturating_sub(4).max(1);
-                let hi = (cb + 4).min(HALF_FFT - 2);
-                for kk in lo..=hi {
-                    if MEM.fft_mag[kk] > peak_db - 22.0 && local_prominence(kk) >= 6.0 {
-                        mid_sub_present = true;
-                        break;
+                let need = if div >= 3 { 2 } else { 1 };
+                let mut hits = 0i32;
+                for m_n in 1..div {
+                    let fm = fc * (m_n as f32);
+                    let cb = (fm / bin_hz) as usize;
+                    let lo = cb.saturating_sub(4).max(1);
+                    let hi = (cb + 4).min(HALF_FFT - 2);
+                    for kk in lo..=hi {
+                        if MEM.fft_mag[kk] > peak_db - 22.0 && local_prominence(kk) >= 6.0 {
+                            hits += 1;
+                            break;
+                        }
                     }
                 }
-                if mid_sub_present { break; }
+                if hits >= need {
+                    mid_sub_present = true;
+                    break;
+                }
             }
         } else if peak_freq >= 1400.0 && peak_freq < 2800.0 {
             for div in 4..=6 {
@@ -667,7 +675,15 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         }
 
         if (peak_freq < 820.0 && other_strong_peaks >= 1) || mid_sub_present {
-            let m_start: usize = if mid_sub_present { 52 } else { 21 };
+            // Physically bound m_start so mid_sub_present (loud n=2..6 partial) can never
+            // drop a treble note 4 octaves down into m52..m57 (165-220 Hz) room modes.
+            let m_start: usize = if mid_sub_present {
+                let min_f = peak_freq / 6.5;
+                let mf = 69.0 + 12.0 * log2_sym(min_f / CFG.ref_pitch);
+                (mf as i32).clamp(52, 89) as usize
+            } else {
+                21
+            };
             let mut best_key_score = -1e9f32;
             let mut best_f0 = peak_freq;
             let mut best_b = best_b_prior;
