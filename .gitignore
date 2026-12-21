@@ -5,3 +5,4 @@ target/
 tests/corpus/
 .tmp_corpus_dl/
 corpus_report.json
+tests/corpus_extended/

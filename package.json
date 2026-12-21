@@ -12,6 +12,7 @@
     "test:corpus": "node tests/corpus_tester.mjs",
     "test:stress": "node tests/stress_audio.test.mjs",
     "test:augment": "node tests/augment_stress.test.mjs",
-    "test:audit": "node tests/anti_cheat_audit.test.mjs"
+    "test:audit": "node tests/anti_cheat_audit.test.mjs",
+    "extend:short": "node scripts/extend_short_samples.mjs"
   }
 }
