@@ -21,8 +21,8 @@ export function updateMaestroUI() {
     const cents = Globals.uiF32[1] || 0;
     const midi = Globals.uiI32[3] || 0;
     const status = Globals.uiI32[7] || 0;
-    const pllRe = Globals.uiF32[8] || 1;
-    const pllIm = Globals.uiF32[9] || 0;
+    const pllRe = Number.isFinite(Globals.uiF32[8]) ? Globals.uiF32[8] : 1;
+    const pllIm = Number.isFinite(Globals.uiF32[9]) ? Globals.uiF32[9] : 0;
 
     // Organic 0.11344 needle easing
     if (status > 0 && pitch > 10) {
@@ -155,6 +155,7 @@ export function updateChecklistUI() {
     const list = $('checklist-grid');
     if (!list) return;
     list.innerHTML = '';
+    const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : list;
     for (let m = 21; m <= 108; m++) {
         const btn = document.createElement('button');
         const mapped = AppState.initialTensionMap && AppState.initialTensionMap[m] > 0;
@@ -164,6 +165,7 @@ export function updateChecklistUI() {
         btn.onclick = () => {
             if (typeof window !== 'undefined' && window.setGuidedNoteFromList) window.setGuidedNoteFromList(m);
         };
-        list.appendChild(btn);
+        frag.appendChild(btn);
     }
+    if (frag !== list) list.appendChild(frag);
 }

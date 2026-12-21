@@ -50,7 +50,8 @@ export function getDistance(lat1, lon1, lat2, lon2) {
     const dp = ((lat2 - lat1) * Math.PI) / 180;
     const dl = ((lon2 - lon1) * Math.PI) / 180;
     const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
-    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    const ac = Math.min(1, Math.max(0, a));
+    return R * 2 * Math.atan2(Math.sqrt(ac), Math.sqrt(1 - ac));
 }
 
 export function formatDistance(m, forceImperial) {
@@ -218,19 +219,28 @@ export async function renderLibrary() {
                 const distStr = p.dist != null ? `<span class="lib-dist">${escapeHtml(formatDistance(p.dist))}</span>` : '';
                 const nStr = escapeHtml(p.type === 'named' ? (p.name || 'Unnamed Piano') : (p.type === 'quick' ? 'QUICK SAVE' : 'AUTO-SAVE'));
                 const safeNotes = p.notes ? `<div class="lib-notes">${escapeHtml(p.notes)}</div>` : '';
-                const safeId = escapeHtml(p.id);
 
                 const item = document.createElement('div');
                 item.className = 'lib-item';
+                const groupKey = type === 'auto' ? 'auto' : 'named';
                 item.innerHTML = `
-                    <input type="checkbox" class="lib-cb" data-id="${safeId}" onchange="CRM.updateMasterCheckbox('${type === 'auto' ? 'auto' : 'named'}')">
-                    <div class="lib-item-body" onclick="CRM.loadProfile('${safeId}')">
+                    <input type="checkbox" class="lib-cb">
+                    <div class="lib-item-body">
                         <div class="lib-item-name">${nStr}</div>
                         <div class="lib-item-meta"><span>${escapeHtml(dStr)}</span> ${distStr}</div>
                         ${safeNotes}
                     </div>
-                    ${p.type === 'named' ? `<button class="btn icon-btn" onclick="CRM.openEditProfile('${safeId}')">✎</button>` : ''}
+                    ${p.type === 'named' ? '<button class="btn icon-btn">✎</button>' : ''}
                 `;
+                const cb = item.querySelector('.lib-cb');
+                if (cb) {
+                    cb.dataset.id = p.id;
+                    cb.addEventListener('change', () => updateMasterCheckbox(groupKey));
+                }
+                const body = item.querySelector('.lib-item-body');
+                if (body) body.addEventListener('click', () => loadProfile(p.id));
+                const editBtn = item.querySelector('.icon-btn');
+                if (editBtn) editBtn.addEventListener('click', () => openEditProfile(p.id));
                 cont.appendChild(item);
             });
             updateMasterCheckbox(type === 'auto' ? 'auto' : 'named');
@@ -252,7 +262,7 @@ export async function loadProfile(id) {
     try {
         const p = await StorageDB.getProfile(id);
         if (!p) throw new Error('Profile not found in database.');
-        const el = typeof document !== 'undefined' ? document.querySelector(`[data-id="${id}"]`) : null;
+        const el = typeof document !== 'undefined' ? Array.from(document.querySelectorAll('.lib-cb')).find((c) => c.dataset.id === id) || null : null;
         handleTwoClickConfirm(el ? el.nextElementSibling : null, 'SURE?', 'LOAD', () => {
             AppState.calibratedNotes = p.calibratedNotes || {};
             AppState.initialTensionMap = p.initialTensionMap || {};
