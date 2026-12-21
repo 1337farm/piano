@@ -130,7 +130,7 @@ function streamThroughEngine(wasm, mem, samples, sampleRate, mode = 'modal') {
   ring.fill(0);
 
   let peakRms = 0;
-  if (mode === 'sustain') {
+  if (mode === 'sustain' || mode === 'clean') {
     for (let p = 0; p + 2048 <= samples.length; p += 2048) {
       let e = 0;
       for (let i = 0; i < 2048; i++) { const v = samples[p + i]; e += v * v; }
@@ -164,6 +164,8 @@ function streamThroughEngine(wasm, mem, samples, sampleRate, mode = 'modal') {
       if (activeOk && status >= 2 && sf[0] > 0) {
         const midi = si[3];
         const entry = votes.get(midi) || { count: 0, best: null };
+        const isRumbleTail = mode === 'clean' && rms < peakRms * Math.pow(10, -20 / 20) && sf[0] < 52.0;
+        if (isRumbleTail) continue;
         entry.count += mode === 'energy' ? (rms + 1e-6) : 1;
         if (!entry.best || sf[4] > entry.best.snr) {
           entry.best = { pitch: sf[0], cents: sf[1], midi, snr: sf[4], b: sf[5] };
