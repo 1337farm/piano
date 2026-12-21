@@ -23,6 +23,7 @@ function parseArgs(argv) {
     minAccuracy: 0,
     verbose: false,
     mode: 'modal',
+    boost: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -32,6 +33,7 @@ function parseArgs(argv) {
     else if (a === '--report' && argv[i + 1]) opts.report = path.resolve(argv[++i]);
     else if (a === '--min-accuracy' && argv[i + 1]) opts.minAccuracy = Math.max(0, parseFloat(argv[++i]) || 0);
     else if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i];
+    else if (a === '--boost') opts.boost = true;
     else if (a === '--verbose' || a === '-v') opts.verbose = true;
     else if (a === '--help' || a === '-h') {
       console.log(`Usage: node tests/corpus_tester.mjs [options]
@@ -244,7 +246,17 @@ async function main() {
       }
       total++;
       const { sampleRate, samples } = loadWav(await fs.readFile(path.join(pDir, file)));
-      const best = streamThroughEngine(wasm, mem, samples, sampleRate, opts.mode);
+      let procSamples = samples;
+      if (opts.boost) {
+        let peak = 0;
+        for (let i = 0; i < samples.length; i++) { const a = Math.abs(samples[i]); if (a > peak) peak = a; }
+        if (peak > 1e-6 && peak < 0.5) {
+          const gain = Math.min(0.5 / peak, Math.pow(10, 42 / 20));
+          procSamples = new Float32Array(samples.length);
+          for (let i = 0; i < samples.length; i++) procSamples[i] = samples[i] * gain;
+        }
+      }
+      const best = streamThroughEngine(wasm, mem, procSamples, sampleRate, opts.mode);
       const reg = getRegister(target.midi);
       const rs = registerStats.get(reg) || { total: 0, hits: 0 };
       rs.total++;
