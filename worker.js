@@ -65,13 +65,20 @@ function syncCommandsFromUi() {
     const settingsVer = Atomics.load(uiI32, 400);
     if (settingsVer !== lastSettingsVer) {
         lastSettingsVer = settingsVer;
-        wasm.set_ref_pitch(uiF32[401] || 440.0);
-        wasm.set_params(uiF32[406] || 12, uiF32[407] || 0.85, uiF32[408] || 25, uiF32[409] || 10, (uiF32[410] || 30) | 0);
-        wasm.set_transient_params(uiF32[411] || 15, uiF32[412] || 0.25);
-        wasm.set_noise_params(uiF32[413] || 0.001, uiF32[414] || 0.02, uiF32[415] || 0.0005, uiF32[416] || 0.02, uiF32[417] || 0.15);
-        wasm.set_env_reset(uiF32[418] || 6.0);
+        // On settingsVer === 0 (pre-UI init), keep defaults if SAB slots are still zero.
+        // Once the UI bumps settingsVer > 0, respect explicit finite 0 values (e.g. grace=0, prom=0).
+        const paramOr = (idx, defVal) => {
+            const v = uiF32[idx];
+            if (settingsVer === 0) return v || defVal;
+            return Number.isFinite(v) ? v : defVal;
+        };
+        wasm.set_ref_pitch(uiF32[401] > 0 ? uiF32[401] : 440.0);
+        wasm.set_params(paramOr(406, 12), paramOr(407, 0.85), paramOr(408, 25), paramOr(409, 10), paramOr(410, 30) | 0);
+        wasm.set_transient_params(paramOr(411, 15), paramOr(412, 0.25));
+        wasm.set_noise_params(paramOr(413, 0.001), paramOr(414, 0.02), paramOr(415, 0.0005), paramOr(416, 0.02), paramOr(417, 0.15));
+        wasm.set_env_reset(paramOr(418, 6.0));
         wasm.set_pure12(uiI32[440] || 0);
-        for (let i = 0; i < 12; i++) wasm.set_temperament_offset(i, uiF32[110 + i] || 0);
+        for (let i = 0; i < 12; i++) wasm.set_temperament_offset(i, Number.isFinite(uiF32[110 + i]) ? uiF32[110 + i] : 0);
         wasm.calculate_optimal_curve();
         copyStretchToUi();
     }
