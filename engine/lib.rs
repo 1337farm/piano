@@ -436,11 +436,13 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let min_bin = (24.0 / bin_hz) as usize;
         let max_bin = ((4700.0 / bin_hz) as usize).min(HALF_FFT - 2);
 
-        // 1. Find primary tonal spectral peak (rejecting broadband keybed/room thump)
-        let mut peak_bin = 0usize;
-        let mut peak_db = -150.0f32;
-        let mut peak_snr = 0.0f32;
-        let mut peak_score = -999.0f32;
+        // 1. Collect top 4 distinct tonal spectral peaks (>= 4 bins apart)
+        //    Prevents single-peak anchoring failures under 60 Hz AC hum or soft Vel01 room rumble.
+        let mut top_bins = [0usize; 4];
+        let mut top_dbs = [-150.0f32; 4];
+        let mut top_snrs = [0.0f32; 4];
+        let mut top_scores = [-999.0f32; 4];
+        let mut top_cnt = 0usize;
 
         for k in min_bin..max_bin {
             let db = MEM.fft_mag[k];
@@ -457,17 +459,34 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         0.0
                     };
                     let score = db + 0.85 * prom + treble_boost;
-                    if score > peak_score {
-                        peak_score = score;
-                        peak_db = db;
-                        peak_bin = k;
-                        peak_snr = snr;
+                    let mut dup = false;
+                    for j in 0..top_cnt {
+                        let diff = if k > top_bins[j] { k - top_bins[j] } else { top_bins[j] - k };
+                        if diff <= 4 {
+                            dup = true;
+                            if score > top_scores[j] {
+                                top_bins[j] = k; top_dbs[j] = db; top_snrs[j] = snr; top_scores[j] = score;
+                            }
+                            break;
+                        }
+                    }
+                    if !dup {
+                        if top_cnt < 4 {
+                            top_bins[top_cnt] = k; top_dbs[top_cnt] = db; top_snrs[top_cnt] = snr; top_scores[top_cnt] = score;
+                            top_cnt += 1;
+                        } else {
+                            let mut min_j = 0usize;
+                            for j in 1..4 { if top_scores[j] < top_scores[min_j] { min_j = j; } }
+                            if score > top_scores[min_j] {
+                                top_bins[min_j] = k; top_dbs[min_j] = db; top_snrs[min_j] = snr; top_scores[min_j] = score;
+                            }
+                        }
                     }
                 }
             }
         }
 
-        if peak_bin == 0 {
+        if top_cnt == 0 {
             MEM.stats[0] = 0.0;
             MEM.stats[1] = 0.0;
             MEM.stats[2] = 0.0;
@@ -480,13 +499,61 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             return 0;
         }
 
+        // Select primary (highest-scoring) peak, BUT prefer a real >= 90 Hz tonal peak over a
+        // 50/60 Hz AC mains hum line if it is within 6 dB (fixes C5 + 60/120 Hz hum and Vel01 rumble!)
+        let mut best_p = 0usize;
+        for j in 1..top_cnt {
+            if top_scores[j] > top_scores[best_p] { best_p = j; }
+        }
+        let p0_freq = (top_bins[best_p] as f32) * bin_hz;
+        let is_ac_hum = (p0_freq > 57.5 && p0_freq < 62.5) || (p0_freq > 48.0 && p0_freq < 52.0);
+        if is_ac_hum {
+            let mut alt_p = best_p;
+            let mut alt_score = -999.0f32;
+            for j in 0..top_cnt {
+                if j == best_p { continue; }
+                let fj = (top_bins[j] as f32) * bin_hz;
+                // Must be above AC hum/2nd-harmonic rumble and within 8 dB of hum peak
+                if fj > 135.0 && top_dbs[j] > top_dbs[best_p] - 12.0 && top_scores[j] > alt_score {
+                    alt_score = top_scores[j];
+                    alt_p = j;
+                }
+            }
+            if alt_p != best_p {
+                best_p = alt_p;
+            }
+        }
+
+        let peak_bin = top_bins[best_p];
+        let peak_db = top_dbs[best_p];
+        let peak_snr = top_snrs[best_p];
         let peak_freq = refine_peak_bin(peak_bin) * bin_hz;
 
         // 2. Determine fundamental estimate (f0_refined) & best B prior
         let mut f0_refined = peak_freq;
         let mut best_b_prior = est_piano_b(peak_freq);
 
-        // High treble (>= 1400 Hz) or pure single-peak tones: check if there is at least 1 other tonal peak
+        // High-treble 2nd-harmonic guard (e.g. G6 where 2*f0 = 3177 Hz beats 1568 Hz)
+        if peak_freq >= 1400.0 && peak_freq <= 3280.0 {
+            let half_rough = peak_freq * 0.5;
+            let b_half = est_piano_b(half_rough);
+            let f_sub_est = peak_freq / (2.0 * sqrt_f32(1.0 + 4.0 * b_half));
+            let cb = (f_sub_est / bin_hz) as usize;
+            let sr = (((cb as f32) * 0.03) as usize).max(3).min(12);
+            let lo = cb.saturating_sub(sr).max(min_bin);
+            let hi = (cb + sr).min(HALF_FFT - 2);
+            let mut bk = lo;
+            let mut bdb = -150.0f32;
+            for kk in lo..=hi {
+                if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
+            }
+            if bdb > peak_db - 14.0 && local_prominence(bk) >= 7.0 {
+                f0_refined = refine_peak_bin(bk) * bin_hz;
+                best_b_prior = b_half;
+            }
+        }
+
+        // Count other strong tonal peaks for harmonic template bank decision
         let mut other_strong_peaks = 0i32;
         if peak_freq < 820.0 {
             for k in min_bin..max_bin {
@@ -502,7 +569,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             }
         }
 
-        // For 820..1400 Hz peaks (e.g. 2nd partial of B4 or 4th partial of A3), check if a real sub-fundamental (>= 180 Hz) exists
+        // Midrange sub-fundamental check (820..1400 Hz: e.g. B4 2nd partial or A3 4th partial)
         let mut mid_sub_present = false;
         if peak_freq >= 820.0 && peak_freq < 1400.0 {
             for div in 2..=4 {
@@ -522,8 +589,6 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         }
 
         if (peak_freq < 820.0 && other_strong_peaks >= 1) || mid_sub_present {
-            // 88-Key Inharmonic Template Bank — handles weak/absent bass fundamentals (m=21..89)
-            // and midrange 2nd/4th-partial dominance (m=52..89 when peak_freq >= 820 Hz)
             let m_start: usize = if mid_sub_present { 52 } else { 21 };
             let mut best_key_score = -1e9f32;
             let mut best_f0 = peak_freq;
@@ -531,10 +596,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
 
             for m in m_start..=89 {
                 let f_et = CFG.ref_pitch * exp2_f32(((m as f32) - 69.0) / 12.0);
-                // Key's fundamental cannot exceed peak_freq * 1.07
                 if f_et > peak_freq * 1.07 { break; }
 
-                // Test 2 inharmonicity priors in bass (grand vs upright), 1 in midrange
                 let b_list: [f32; 2] = if m <= 36 {
                     [0.00022, 0.00070]
                 } else if m <= 48 {
@@ -548,7 +611,6 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 for &b_try in &b_list {
                     if b_try < 0.0 { continue; }
 
-                    // Check if peak_freq aligns with any partial n_p (1..=24) of this key
                     let mut explains_peak = false;
                     for n_p in 1..=24 {
                         let nf = n_p as f32;
@@ -574,7 +636,6 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         if fn_est > 4600.0 { break; }
                         let exp_bin = (fn_est / bin_hz) as usize;
                         if exp_bin < min_bin || exp_bin >= HALF_FFT - 3 { continue; }
-                        // Keep search window strictly < 42% of f_et so adjacent partials never bleed
                         let max_sr = ((f_et * 0.40) / bin_hz) as usize;
                         let sr = (((exp_bin as f32) * 0.036) as usize).max(2).min(max_sr.max(2)).min(16);
                         let lo = exp_bin.saturating_sub(sr).max(1);
@@ -586,17 +647,16 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         }
                         let p_prom = local_prominence(bk);
                         let p_snr = bdb - MEM.noise_floor[bk];
-                        if p_prom >= 4.5 && p_snr >= 10.0 && bdb > peak_db - 36.0 {
+                        let rel_floor = if m <= 36 && peak_freq > 400.0 { peak_db - 24.0 } else { peak_db - 36.0 };
+                        if p_prom >= 4.5 && p_snr >= 10.0 && bdb > rel_floor {
                             matched += 1;
                             if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
                             if n_i == 3 || n_i == 5 || n_i == 7 { odd_low += 1; }
                             let rel_db = (bdb - (peak_db - 38.0)).max(0.0);
                             if (n_i & 1) == 1 { odd_e += rel_db; } else { even_e += rel_db; }
-                            // Weight partials smoothly; reward presence of fundamental slightly
                             let w = if n_i == 1 { 1.25 } else { 1.0 };
                             score += w * (rel_db + 0.45 * p_prom);
                         } else {
-                            // Penalize empty harmonic slots to stop false subharmonic (octave-down) drops
                             if m > 36 && n_i <= 4 {
                                 score -= 24.0;
                             } else if m <= 36 && n_i >= 3 && n_i <= 9 {
@@ -607,17 +667,15 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         }
                     }
 
-                    // Structural validity gates against subharmonic hallucinations & sympathetic sister strings
                     if m <= 36 {
-                        let min_m = if peak_freq > 200.0 { 7 } else { 4 };
-                        // Reject 60/120 Hz AC hum masquerading as m=22..34 (real bass strings always excite n=3,5,7)
-                        if matched < min_m || odd_low < 1 || odd_e < 0.25 * even_e { continue; }
+                        let min_m = if peak_freq > 400.0 { 9 } else if peak_freq > 200.0 { 7 } else { 4 };
+                        let min_odd = if peak_freq > 400.0 { 2 } else { 1 };
+                        if matched < min_m || odd_low < min_odd || odd_e < 0.25 * even_e { continue; }
                     } else {
                         if !has_f1 && matched < 3 { continue; }
                         if !has_f1 && odd_e < 0.35 * even_e { continue; }
                     }
 
-                    // Slight preference for higher fundamental when scores tie (prevents octave-down bias)
                     score += 0.25 * (m as f32);
 
                     if score > best_key_score {
@@ -631,7 +689,6 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             if best_key_score > -1e8 {
                 f0_refined = best_f0;
                 best_b_prior = best_b;
-                // Snap f0_refined to exact fundamental peak if fundamental is strong
                 let f0_bin = (f0_refined / bin_hz) as usize;
                 if f0_bin >= min_bin && f0_bin < HALF_FFT - 2 {
                     let sr = (((f0_bin as f32) * 0.04) as usize).max(2).min(8);
