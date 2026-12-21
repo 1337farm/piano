@@ -2,3 +2,6 @@ node_modules/
 .DS_Store
 *.log
 target/
+tests/corpus/
+.tmp_corpus_dl/
+corpus_report.json

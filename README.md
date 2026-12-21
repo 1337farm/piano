@@ -41,3 +41,31 @@ npm run build:wasm
 | [UIowa Steinway Model B](https://theremin.music.uiowa.edu/mispiano.html) | 6'11" Parlor Grand (15 notes) | Public Domain | **15/15 (100.0%)** |
 | [Meta Open Sound Piano](https://github.com/facebookincubator/Meta-open-sound) | Studio Piano (16 notes) | CC0 | **16/16 (100.0%)** |
 | **Total** | **4 Real Acoustic Pianos** | — | **99/99 (100.0%)** |
+
+## Multi-Velocity Corpus Downloader & Tester (715+ Samples, 5 Pianos)
+
+`scripts/fetch_corpus.mjs` downloads and normalizes multi-velocity recordings to 44.1 kHz mono 16-bit PCM WAV into `tests/corpus/` (gitignored), and `tests/corpus_tester.mjs` streams every sample through `engine.wasm` with per-piano, per-register, and median/p95 cents-error reporting:
+
+```bash
+# Discover all 715 available samples without downloading
+node scripts/fetch_corpus.mjs --dry-run
+
+# Download a strided sample subset or the full 715-sample corpus
+node scripts/fetch_corpus.mjs --limit-per-pack 12
+npm run fetch:corpus
+
+# Benchmark the downloaded corpus (optional JSON report & accuracy gate)
+npm run test:corpus -- --dir tests/corpus --min-accuracy 95 --report corpus_report.json
+
+# Run the corpus tester directly against the bundled 99-sample suite
+npm run test:corpus -- --dir tests/samples --tol-cents 100 --min-accuracy 100
+```
+
+| Pack | Source | Discovered Samples |
+| :--- | :--- | ---: |
+| `salamander` | Salamander Grand Piano (Yamaha C5) | 30 |
+| `kawai_upright` | FreePats Kawai Upright (`vL`/`vH`, CC0) | 66 |
+| `steinway_b` | UIowa MIS Steinway Model B (`pp`/`mf`/`ff`) | 45 |
+| `meta_piano` | Meta Open Sound Studio Piano (CC0) | 352 |
+| `splendid_grand` | AKAI Splendid Grand (Steinway, 4 vel, PD) | 222 |
+| **Total** | **5 Real Acoustic Pianos** | **715** |
