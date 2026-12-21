@@ -606,8 +606,10 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     }
 
                     // Structural validity gates against subharmonic hallucinations
+                    // (Prevents soft Vel01 midrange strikes like A4 + room rumble from dropping to A0/B0/C1)
                     if m <= 36 {
-                        if matched < 4 || odd_e < 0.25 * even_e { continue; }
+                        let min_m = if peak_freq > 250.0 { 6 } else { 4 };
+                        if matched < min_m || odd_e < 0.25 * even_e { continue; }
                     } else {
                         if !has_f1 && matched < 3 { continue; }
                         if !has_f1 && odd_e < 0.25 * even_e { continue; }

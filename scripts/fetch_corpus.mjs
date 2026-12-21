@@ -198,6 +198,13 @@ async function downloadAndDecode(task, opts) {
     }
     ffArgs.push('-ac', '1', '-ar', '44100', '-t', String(opts.durationSec), '-c:a', 'pcm_s16le', wavPath);
     await execFileAsync('ffmpeg', ffArgs);
+    if (task.trimSilence) {
+      const st = await fs.stat(wavPath);
+      if (st.size < 4096) {
+        const plainArgs = ['-y', '-loglevel', 'error', '-i', rawPath, '-ac', '1', '-ar', '44100', '-t', String(opts.durationSec), '-c:a', 'pcm_s16le', wavPath];
+        await execFileAsync('ffmpeg', plainArgs);
+      }
+    }
 
     if (!opts.keepRaw) {
       await fs.unlink(rawPath).catch(() => {});

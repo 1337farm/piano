@@ -119,7 +119,7 @@ function streamThroughEngine(wasm, mem, samples, sampleRate) {
   ring.fill(0);
 
   let head = 0;
-  let best = null;
+  const votes = new Map(); // midi -> { count, best }
   for (let pos = 0; pos < samples.length; pos += 128) {
     const end = Math.min(pos + 128, samples.length);
     for (let i = pos; i < end; i++) {
@@ -131,13 +131,23 @@ function streamThroughEngine(wasm, mem, samples, sampleRate) {
       const sf = new Float32Array(mem.buffer, wasm.get_ptr_stats(), 12);
       const si = new Int32Array(mem.buffer, wasm.get_ptr_stats(), 12);
       if (status >= 2 && sf[0] > 0) {
-        if (!best || sf[4] > best.snr) {
-          best = { pitch: sf[0], cents: sf[1], midi: si[3], snr: sf[4], b: sf[5] };
+        const midi = si[3];
+        const entry = votes.get(midi) || { count: 0, best: null };
+        entry.count++;
+        if (!entry.best || sf[4] > entry.best.snr) {
+          entry.best = { pitch: sf[0], cents: sf[1], midi, snr: sf[4], b: sf[5] };
         }
+        votes.set(midi, entry);
       }
     }
   }
-  return best;
+  let winner = null;
+  for (const entry of votes.values()) {
+    if (!winner || entry.count > winner.count || (entry.count === winner.count && entry.best.snr > winner.best.snr)) {
+      winner = entry;
+    }
+  }
+  return winner ? winner.best : null;
 }
 
 function percentile(sorted, p) {
