@@ -116,9 +116,10 @@ export const StorageDB = {
         return new Promise((resolve) => {
             try {
                 const tx = db.transaction('kv_store', 'readwrite');
-                const req = tx.objectStore('kv_store').put(val, key);
-                req.onsuccess = () => resolve();
-                req.onerror = () => { memoryKV.set(key, val); resolve(); };
+                tx.objectStore('kv_store').put(val, key);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => { memoryKV.set(key, val); resolve(); };
+                tx.onabort = () => { memoryKV.set(key, val); resolve(); };
             } catch (e) { memoryKV.set(key, val); resolve(); }
         });
     }),
@@ -142,9 +143,10 @@ export const StorageDB = {
         return new Promise((resolve) => {
             try {
                 const tx = db.transaction('kv_store', 'readwrite');
-                const req = tx.objectStore('kv_store').delete(key);
-                req.onsuccess = () => resolve();
-                req.onerror = () => { memoryKV.delete(key); resolve(); };
+                tx.objectStore('kv_store').delete(key);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => { memoryKV.delete(key); resolve(); };
+                tx.onabort = () => { memoryKV.delete(key); resolve(); };
             } catch (e) { memoryKV.delete(key); resolve(); }
         });
     }),
@@ -172,9 +174,10 @@ export const StorageDB = {
         return new Promise((resolve, reject) => {
             try {
                 const tx = db.transaction('library', 'readwrite');
-                const req = tx.objectStore('library').put(profile);
-                req.onsuccess = () => resolve();
-                req.onerror = (e) => reject(e.target.error);
+                tx.objectStore('library').put(profile);
+                tx.oncomplete = () => resolve();
+                tx.onerror = (e) => reject(tx.error || (e.target && e.target.error));
+                tx.onabort = (e) => reject(tx.error || (e.target && e.target.error));
             } catch (e) { memoryLib.set(profile.id, structuredClone(profile)); resolve(); }
         });
     }),
@@ -198,9 +201,10 @@ export const StorageDB = {
         return new Promise((resolve, reject) => {
             try {
                 const tx = db.transaction('library', 'readwrite');
-                const req = tx.objectStore('library').delete(id);
-                req.onsuccess = () => resolve();
-                req.onerror = (e) => reject(e.target.error);
+                tx.objectStore('library').delete(id);
+                tx.oncomplete = () => resolve();
+                tx.onerror = (e) => reject(tx.error || (e.target && e.target.error));
+                tx.onabort = (e) => reject(tx.error || (e.target && e.target.error));
             } catch (e) { memoryLib.delete(id); resolve(); }
         });
     }),

@@ -18,12 +18,18 @@ const MIME_TYPES = {
 };
 
 const server = http.createServer((req, res) => {
-    const urlPath = (req.url || '/').split('?')[0];
+    let urlPath;
+    try {
+        urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+    } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        return res.end('Bad Request');
+    }
     const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
     const resolved = path.resolve(__dirname, rel);
 
-    // Prevent directory traversal
-    if (!resolved.startsWith(__dirname)) {
+    // Prevent directory traversal (including sibling prefix bypass like /app-other)
+    if (resolved !== __dirname && !resolved.startsWith(__dirname + path.sep)) {
         res.writeHead(403, { 'Content-Type': 'text/plain' });
         return res.end('Forbidden');
     }
