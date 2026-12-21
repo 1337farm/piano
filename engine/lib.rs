@@ -507,14 +507,15 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         }
         let p0_freq = (top_bins[best_p] as f32) * bin_hz;
         let is_ac_hum = (p0_freq > 57.5 && p0_freq < 62.5) || (p0_freq > 48.0 && p0_freq < 52.0);
-        if is_ac_hum {
+        let is_sub_rumble = p0_freq < 52.0;
+        if is_ac_hum || is_sub_rumble {
             let mut alt_p = best_p;
             let mut alt_score = -999.0f32;
+            let max_drop = if is_ac_hum { 24.0 } else { 14.0 };
             for j in 0..top_cnt {
                 if j == best_p { continue; }
                 let fj = (top_bins[j] as f32) * bin_hz;
-                // Must be above AC hum/2nd-harmonic rumble and within 8 dB of hum peak
-                if fj > 135.0 && top_dbs[j] > top_dbs[best_p] - 12.0 && top_scores[j] > alt_score {
+                if fj > 135.0 && top_dbs[j] > top_dbs[best_p] - max_drop && top_scores[j] > alt_score {
                     alt_score = top_scores[j];
                     alt_p = j;
                 }

@@ -22,6 +22,7 @@ function parseArgs(argv) {
     report: null,
     minAccuracy: 0,
     verbose: false,
+    mode: 'modal',
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -30,6 +31,7 @@ function parseArgs(argv) {
     else if (a === '--tol-cents' && argv[i + 1]) opts.tolCents = Math.max(5, parseFloat(argv[++i]) || 70);
     else if (a === '--report' && argv[i + 1]) opts.report = path.resolve(argv[++i]);
     else if (a === '--min-accuracy' && argv[i + 1]) opts.minAccuracy = Math.max(0, parseFloat(argv[++i]) || 0);
+    else if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i];
     else if (a === '--verbose' || a === '-v') opts.verbose = true;
     else if (a === '--help' || a === '-h') {
       console.log(`Usage: node tests/corpus_tester.mjs [options]
@@ -120,7 +122,7 @@ function loadWav(buf) {
   return { sampleRate, samples };
 }
 
-function streamThroughEngine(wasm, mem, samples, sampleRate) {
+function streamThroughEngine(wasm, mem, samples, sampleRate, mode = 'modal') {
   wasm.init();
   wasm.set_sample_rate(sampleRate);
   wasm.set_ref_pitch(440.0);
@@ -142,7 +144,7 @@ function streamThroughEngine(wasm, mem, samples, sampleRate) {
       if (status >= 2 && sf[0] > 0) {
         const midi = si[3];
         const entry = votes.get(midi) || { count: 0, best: null };
-        entry.count++;
+        entry.count += mode === 'energy' ? (rms + 1e-6) : 1;
         if (!entry.best || sf[4] > entry.best.snr) {
           entry.best = { pitch: sf[0], cents: sf[1], midi, snr: sf[4], b: sf[5] };
         }
@@ -302,7 +304,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

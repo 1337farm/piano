@@ -10,6 +10,7 @@
     "build:wasm": "rustc --target wasm32-unknown-unknown --crate-type cdylib -C opt-level=3 -C lto=fat -C panic=abort engine/lib.rs -o engine.wasm",
     "fetch:corpus": "node scripts/fetch_corpus.mjs",
     "test:corpus": "node tests/corpus_tester.mjs",
-    "test:stress": "node tests/stress_audio.test.mjs"
+    "test:stress": "node tests/stress_audio.test.mjs",
+    "test:augment": "node tests/augment_stress.test.mjs"
   }
 }
