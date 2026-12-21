@@ -710,7 +710,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     for kk in lo..=hi {
                         if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
                     }
-                    if bdb > peak_db - 24.0 && local_prominence(bk) >= 7.0 {
+                    if bdb > peak_db - 20.0 && local_prominence(bk) >= 9.0 {
                         lower_hits += 1;
                     }
                 }
@@ -769,6 +769,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     let mut odd_e = 0.0f32;
                     let mut even_e = 0.0f32;
                     let mut has_f1 = false;
+                    let mut has_low_strong = false;
                     let mut odd_low = 0i32;
 
                     for n_i in 1..=max_n {
@@ -792,6 +793,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         if p_prom >= 4.5 && p_snr >= 10.0 && bdb > rel_floor {
                             matched += 1;
                             if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
+                            if (n_i == 2 || n_i == 3) && bdb > peak_db - 26.0 && p_prom >= 6.0 { has_low_strong = true; }
                             if n_i == 3 || n_i == 5 || n_i == 7 { odd_low += 1; }
                             let rel_db = (bdb - (peak_db - 38.0)).max(0.0);
                             if (n_i & 1) == 1 { odd_e += rel_db; } else { even_e += rel_db; }
@@ -813,7 +815,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         let min_odd = if peak_freq > 400.0 { 2 } else { 1 };
                         if matched < min_m || odd_low < min_odd || odd_e < 0.25 * even_e { continue; }
                     } else {
-                        if !has_f1 && matched < 3 { continue; }
+                        if !has_f1 && (matched < 4 || !has_low_strong) { continue; }
                         if !has_f1 && odd_e < 0.55 * even_e { continue; }
                     }
 
