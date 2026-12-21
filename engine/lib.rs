@@ -574,6 +574,48 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             }
         }
 
+        // Guard against treble_boost promoting a bright upper partial (n=2..8) above a
+        // louder lower-register fundamental/partial of the same note (e.g. B4 n=7, A5 n=4, G#6 n=2).
+        // Require either a strictly louder n=2 sub-fundamental, or a harmonic comb (n<=8, >=2
+        // supporting lower-register partials) so lone room modes can never steal a real treble note.
+        {
+            let p_freq = (top_bins[best_p] as f32) * bin_hz;
+            if p_freq > 1800.0 {
+                let mut anchor_p = best_p;
+                let mut anchor_db = top_dbs[best_p];
+                for j in 0..top_cnt {
+                    if j == best_p { continue; }
+                    let fj = (top_bins[j] as f32) * bin_hz;
+                    if fj < 350.0 || fj >= p_freq * 0.65 { continue; }
+                    if top_dbs[j] <= anchor_db { continue; }
+                    let ratio = p_freq / fj;
+                    let n_near = (ratio + 0.5) as i32;
+                    if n_near < 2 || n_near > 8 { continue; }
+                    if (ratio - (n_near as f32)).abs() > (n_near as f32) * 0.032 { continue; }
+                    let mut comb_ok = n_near == 2 && top_dbs[j] > top_dbs[best_p] + 1.5;
+                    if !comb_ok {
+                        let mut support = 0i32;
+                        for q in 0..top_cnt {
+                            if q == j || q == best_p { continue; }
+                            let fq = (top_bins[q] as f32) * bin_hz;
+                            if fq <= fj * 1.15 || fq >= p_freq * 0.92 { continue; }
+                            let rq = fq / fj;
+                            let nq = (rq + 0.5) as i32;
+                            if nq >= 2 && nq <= 7 && (rq - (nq as f32)).abs() <= (nq as f32) * 0.035 {
+                                support += 1;
+                            }
+                        }
+                        comb_ok = support >= 1;
+                    }
+                    if comb_ok {
+                        anchor_db = top_dbs[j];
+                        anchor_p = j;
+                    }
+                }
+                best_p = anchor_p;
+            }
+        }
+
         let peak_bin = top_bins[best_p];
         let peak_db = top_dbs[best_p];
         let peak_snr = top_snrs[best_p];
@@ -669,7 +711,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         }
 
         // Midrange sub-fundamental check (820..1400 Hz: 1 strong lower partial suffices;
-        // 1400..2800 Hz: require >= 2 lower partials in the harmonic comb, e.g. G4's n=1,2,3 beneath a loud n=5!)
+        // 1400..2800 Hz: require >= 3 lower partials in the harmonic comb, e.g. G4's n=1,2,3 beneath a loud n=5!)
         let mut mid_sub_present = false;
         if peak_freq >= 820.0 && peak_freq < 1400.0 {
             for div in 2..=4 {
@@ -817,6 +859,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     } else {
                         if !has_f1 && (matched < 4 || !has_low_strong) { continue; }
                         if !has_f1 && odd_e < 0.55 * even_e { continue; }
+                        if peak_freq > f_et * 1.8 && odd_e < 0.55 * even_e { continue; }
                     }
 
                     score += 0.25 * (m as f32);
