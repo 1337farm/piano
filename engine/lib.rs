@@ -547,9 +547,26 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             for kk in lo..=hi {
                 if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
             }
-            if bdb > peak_db - 14.0 && local_prominence(bk) >= 7.0 {
+            if bdb > peak_db - 11.0 && local_prominence(bk) >= 7.5 {
                 f0_refined = refine_peak_bin(bk) * bin_hz;
                 best_b_prior = b_half;
+            } else if peak_freq >= 1400.0 && peak_freq <= 1850.0 {
+                let third_rough = peak_freq / 3.0;
+                let b_third = est_piano_b(third_rough);
+                let f_sub3 = peak_freq / (3.0 * sqrt_f32(1.0 + 9.0 * b_third));
+                let cb3 = (f_sub3 / bin_hz) as usize;
+                let sr3 = (((cb3 as f32) * 0.03) as usize).max(3).min(12);
+                let lo3 = cb3.saturating_sub(sr3).max(min_bin);
+                let hi3 = (cb3 + sr3).min(HALF_FFT - 2);
+                let mut bk3 = lo3;
+                let mut bdb3 = -150.0f32;
+                for kk in lo3..=hi3 {
+                    if MEM.fft_mag[kk] > bdb3 { bdb3 = MEM.fft_mag[kk]; bk3 = kk; }
+                }
+                if bdb3 > peak_db - 16.0 && local_prominence(bk3) >= 6.5 {
+                    f0_refined = refine_peak_bin(bk3) * bin_hz;
+                    best_b_prior = b_third;
+                }
             }
         }
 
@@ -647,7 +664,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         }
                         let p_prom = local_prominence(bk);
                         let p_snr = bdb - MEM.noise_floor[bk];
-                        let rel_floor = if m <= 36 && peak_freq > 400.0 { peak_db - 24.0 } else { peak_db - 36.0 };
+                        let rel_floor = if m <= 48 && peak_freq > 400.0 { peak_db - 24.0 } else { peak_db - 36.0 };
                         if p_prom >= 4.5 && p_snr >= 10.0 && bdb > rel_floor {
                             matched += 1;
                             if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
