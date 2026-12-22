@@ -36,6 +36,31 @@ export const AcousticMath = {
         return Math.max(-maxLimit, Math.min(maxLimit, raw));
     },
 
+    // Bridge-sectional pitch-raise overpull: soundboard crown drop is driven primarily by
+    // the aggregate tension change of neighboring strings on the same bridge section
+    // (bass < 42, tenor 42..68, treble > 68), plus a smaller local string-elasticity term.
+    calculateSectionalOverpull(measuredCents, midi, sectionDeficitsCents = null, maxLimit = 25.0) {
+        const mult = AcousticMath.getOverpullMultiplier(midi);
+        let effectiveDeficit = measuredCents;
+        if (sectionDeficitsCents && typeof sectionDeficitsCents === 'object') {
+            const sec = midi < 42 ? 0 : (midi <= 68 ? 1 : 2);
+            let sum = 0, cnt = 0;
+            for (const [kStr, cVal] of Object.entries(sectionDeficitsCents)) {
+                const k = Number(kStr);
+                if (!Number.isFinite(cVal)) continue;
+                const kSec = k < 42 ? 0 : (k <= 68 ? 1 : 2);
+                if (kSec === sec) { sum += cVal; cnt++; }
+            }
+            if (cnt >= 2) {
+                const secMean = sum / cnt;
+                // 70% bridge-section average deficit + 30% local string deficit
+                effectiveDeficit = 0.70 * secMean + 0.30 * measuredCents;
+            }
+        }
+        const raw = -effectiveDeficit * mult;
+        return Math.max(-maxLimit, Math.min(maxLimit, raw));
+    },
+
     smoothCurve(arr, passes = 2) {
         const out = Float32Array.from(arr);
         const n = out.length;

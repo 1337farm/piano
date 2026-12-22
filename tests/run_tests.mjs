@@ -806,6 +806,60 @@ await test('sub-bass m<=36 guard blocks overlapping midrange ghost locks while p
   }
 });
 
+await test('Grandke exact Hann precision, set_locked_midi, set_hop_samples, bass-break detection & sectional overpull', async () => {
+  const sr = 44100.0;
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  const ring = new Float32Array(wasm.memory.buffer, wasm.get_ptr_ring_buf(), 65536);
+  const sf = new Float32Array(wasm.memory.buffer, wasm.get_ptr_stats(), 12);
+  const si = new Int32Array(wasm.memory.buffer, wasm.get_ptr_stats(), 12);
+
+  // 1. Sub-0.02c exact Hann precision on C8 (4186.009 Hz) with inharmonicity B=0.00617
+  const fC8 = 440.0 * Math.pow(2, (108 - 69) / 12);
+  const bC8 = 0.006174;
+  let head = 0;
+  for (let i = 0; i < 40960; i++) {
+    let s = 0;
+    for (let n = 1; n <= 3; n++) {
+      const fn = fC8 * n * Math.sqrt(1 + bC8 * n * n);
+      if (fn < sr * 0.45) s += (0.18 / Math.pow(n, 0.7)) * Math.sin(2 * Math.PI * fn * i / sr);
+    }
+    ring[head] = s; head = (head + 1) & 65535;
+    if (i >= 32768 && i % 1024 === 0) {
+      wasm.set_hop_samples(1024);
+      wasm.process_audio(head);
+    }
+  }
+  const c8Err = Math.abs(1200 * Math.log2(sf[0] / fC8));
+  assert.equal(si[3], 108, `expected C8 (108), got MIDI ${si[3]}`);
+  assert.ok(c8Err < 0.05, `expected C8 error < 0.05c, got ${c8Err.toFixed(4)}c`);
+
+  // 2. Engine-side set_locked_midi holds A4 (69) even when string is 120c flat (pitch raise)
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  wasm.set_locked_midi(69, 200.0);
+  const fFlatA4 = 440.0 * Math.pow(2, -120.0 / 1200.0);
+  head = 0;
+  for (let i = 0; i < 40960; i++) {
+    const s = 0.25 * Math.sin(2 * Math.PI * fFlatA4 * i / sr) + 0.15 * Math.sin(2 * Math.PI * 2 * fFlatA4 * i / sr);
+    ring[head] = s; head = (head + 1) & 65535;
+    if (i >= 32768 && i % 1024 === 0) wasm.process_audio(head);
+  }
+  assert.equal(si[3], 69, `set_locked_midi(69, 200) must hold MIDI 69 at -120c, got ${si[3]}`);
+  assert.ok(Math.abs(sf[1] - (-120.0)) < 1.0, `expected ~-120c on locked A4, got ${sf[1].toFixed(2)}c`);
+  wasm.set_locked_midi(0, 85.0);
+
+  // 3. Bass-break auto-detection in wasm.js
+  const { detectBassBreak } = await import(path.join(ROOT, 'wasm.js'));
+  const brk = detectBassBreak({ 38: 0.00022, 41: 0.00028, 44: 0.00010, 48: 0.00013 });
+  assert.ok(brk >= 42 && brk <= 43, `expected bass break between 41 and 44, got ${brk}`);
+
+  // 4. Sectional overpull vs local overpull: single flat note on an in-tune bridge gets reduced overpull
+  const localOp = AcousticMath.calculateRawOverpull(-40, 60, 25);
+  const secOp = AcousticMath.calculateSectionalOverpull(-40, 60, { 55: 0, 58: 0, 60: -40, 64: 0 }, 25);
+  assert.ok(secOp > 0 && secOp < localOp * 0.6, `sectional overpull (${secOp.toFixed(2)}c) should be much smaller than local (${localOp.toFixed(2)}c) when neighbors are in tune`);
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

@@ -42,38 +42,75 @@ export function interpolateTensionMap() {
     Globals.forceGraphRedraw = true;
 }
 
+export function detectBassBreak(bMap) {
+    const keys = Object.keys(bMap || {}).map(Number)
+        .filter((k) => k >= 36 && k <= 52 && bMap[k] > 0)
+        .sort((a, b) => a - b);
+    let breakMidi = 42; // Default F#2 bass-to-tenor break
+    let bestDrop = -0.25; // Require a meaningful negative log-B step from wound to plain steel
+    for (let i = 0; i < keys.length - 1; i++) {
+        const k1 = keys[i], k2 = keys[i + 1];
+        if (k2 - k1 > 6) continue;
+        const logDrop = Math.log(bMap[k2] / bMap[k1]);
+        if (logDrop < bestDrop) {
+            bestDrop = logDrop;
+            breakMidi = Math.round((k1 + k2) * 0.5);
+        }
+    }
+    return breakMidi;
+}
+
+function interpolateSection(sectionKeys, bMap, lo, hi, denseB) {
+    if (sectionKeys.length === 0) {
+        for (let i = lo; i <= hi; i++) denseB[i] = InharmonicityMath.defaultB(i);
+        return;
+    }
+    if (sectionKeys.length === 1) {
+        const k0 = sectionKeys[0];
+        const scale = bMap[k0] / InharmonicityMath.defaultB(k0);
+        for (let i = lo; i <= hi; i++) denseB[i] = InharmonicityMath.defaultB(i) * scale;
+        return;
+    }
+    let seg = 0;
+    const kFirst = sectionKeys[0];
+    const kLast = sectionKeys[sectionKeys.length - 1];
+    const scaleFirst = bMap[kFirst] / InharmonicityMath.defaultB(kFirst);
+    const scaleLast = bMap[kLast] / InharmonicityMath.defaultB(kLast);
+    for (let i = lo; i <= hi; i++) {
+        if (i <= kFirst) denseB[i] = InharmonicityMath.defaultB(i) * scaleFirst;
+        else if (i >= kLast) denseB[i] = InharmonicityMath.defaultB(i) * scaleLast;
+        else {
+            while (seg + 1 < sectionKeys.length && sectionKeys[seg + 1] <= i) seg++;
+            const k1 = sectionKeys[seg];
+            const k2 = sectionKeys[seg + 1];
+            if (k1 === i || k1 === k2) denseB[i] = bMap[k1];
+            else {
+                const b1 = Math.log(bMap[k1]);
+                const b2 = Math.log(bMap[k2]);
+                const pct = (i - k1) / (k2 - k1);
+                denseB[i] = Math.exp(b1 + pct * (b2 - b1));
+            }
+        }
+    }
+}
+
 export function syncMapToWasm() {
     if (!Globals.uiF32 || !Globals.isWorkerReady) return;
-    const keys = Object.keys(AppState.initialTensionMap).map(Number).sort((a, b) => a - b);
+    const keys = Object.keys(AppState.initialTensionMap).map(Number).filter((k) => k >= 21 && k <= 108 && AppState.initialTensionMap[k] > 0).sort((a, b) => a - b);
     const denseB = new Float32Array(128).fill(0);
 
     if (keys.length === 0) {
         for (let i = 21; i <= 108; i++) denseB[i] = InharmonicityMath.defaultB(i);
-    } else if (keys.length === 1) {
-        const k0 = keys[0];
-        const scale = AppState.initialTensionMap[k0] / InharmonicityMath.defaultB(k0);
-        for (let i = 21; i <= 108; i++) denseB[i] = InharmonicityMath.defaultB(i) * scale;
     } else {
-        let seg = 0;
-        const kFirst = keys[0];
-        const kLast = keys[keys.length - 1];
-        const scaleFirst = AppState.initialTensionMap[kFirst] / InharmonicityMath.defaultB(kFirst);
-        const scaleLast = AppState.initialTensionMap[kLast] / InharmonicityMath.defaultB(kLast);
-        for (let i = 21; i <= 108; i++) {
-            if (i <= kFirst) denseB[i] = InharmonicityMath.defaultB(i) * scaleFirst;
-            else if (i >= kLast) denseB[i] = InharmonicityMath.defaultB(i) * scaleLast;
-            else {
-                while (seg + 1 < keys.length && keys[seg + 1] <= i) seg++;
-                const k1 = keys[seg];
-                const k2 = keys[seg + 1];
-                if (k1 === i || k1 === k2) denseB[i] = AppState.initialTensionMap[k1];
-                else {
-                    const b1 = Math.log(AppState.initialTensionMap[k1]);
-                    const b2 = Math.log(AppState.initialTensionMap[k2]);
-                    const pct = (i - k1) / (k2 - k1);
-                    denseB[i] = Math.exp(b1 + pct * (b2 - b1));
-                }
-            }
+        const breakMidi = detectBassBreak(AppState.initialTensionMap);
+        AppState.bassBreakMidi = breakMidi;
+        const bassKeys = keys.filter((k) => k < breakMidi);
+        const steelKeys = keys.filter((k) => k >= breakMidi);
+        if (bassKeys.length > 0 && steelKeys.length > 0) {
+            interpolateSection(bassKeys, AppState.initialTensionMap, 21, breakMidi - 1, denseB);
+            interpolateSection(steelKeys, AppState.initialTensionMap, breakMidi, 108, denseB);
+        } else {
+            interpolateSection(keys, AppState.initialTensionMap, 21, 108, denseB);
         }
     }
 
@@ -106,6 +143,8 @@ export function syncSettingsToWasm() {
     _uiI32[419] = AppState.pitchRaiseState;
     _uiI32[440] = AppState.isPure12th ? 1 : 0;
     _uiF32[441] = Number.isFinite(AppState.stretchMultiplier) ? AppState.stretchMultiplier : 1.0;
+    _uiI32[442] = (AppState.isGuidedMode && AppState.guidedTarget >= 21 && AppState.guidedTarget <= 108) ? AppState.guidedTarget : 0;
+    _uiF32[443] = AppState.pitchRaiseState > 0 ? 200.0 : 85.0;
 
     const cRgb = getRgb(Globals.cachedColors.bg);
     const mRgb = getRgb(Globals.cachedColors.meterBg);

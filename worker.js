@@ -85,6 +85,9 @@ function syncCommandsFromUi() {
         wasm.set_env_reset(paramOr(418, 6.0));
         wasm.set_pure12(uiI32[440] || 0);
         wasm.set_stretch_mult(paramOr(441, 1.0));
+        if (typeof wasm.set_locked_midi === 'function') {
+            wasm.set_locked_midi(uiI32[442] || 0, paramOr(443, 85.0));
+        }
         for (let i = 0; i < 12; i++) wasm.set_temperament_offset(i, Number.isFinite(uiF32[110 + i]) ? uiF32[110 + i] : 0);
         wasm.calculate_optimal_curve();
         copyStretchToUi();
@@ -132,6 +135,7 @@ async function dspLoop() {
             copyRingBulk(wasmRingIdx, lastRingHead, delta);
             lastRingHead = head;
 
+            if (typeof wasm.set_hop_samples === 'function') wasm.set_hop_samples(delta);
             wasm.process_audio(head & RING_MASK);
 
             for (let i = 0; i < 12; i++) {

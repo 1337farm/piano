@@ -94,6 +94,9 @@ struct EngineConfig {
     pll_phase: f32,
     onset_age: i32,
     active_len: usize,
+    hop_samples: i32,
+    locked_midi: i32,
+    locked_range_cents: f32,
     initialized: bool,
 }
 
@@ -121,6 +124,9 @@ static mut CFG: EngineConfig = EngineConfig {
     pll_phase: 0.0,
     onset_age: 999,
     active_len: FFT_SIZE,
+    hop_samples: 256,
+    locked_midi: 0,
+    locked_range_cents: 85.0,
     initialized: false,
 };
 
@@ -257,6 +263,9 @@ pub extern "C" fn init() {
         CFG.pll_phase = 0.0;
         CFG.onset_age = 999;
         CFG.active_len = FFT_SIZE;
+        CFG.hop_samples = 256;
+        CFG.locked_midi = 0;
+        CFG.locked_range_cents = 85.0;
         CFG.initialized = true;
     }
 }
@@ -284,6 +293,16 @@ pub extern "C" fn init() {
 #[no_mangle] pub extern "C" fn set_env_reset(sec: f32) { unsafe { CFG.env_reset_sec = scrub_f32(sec); } }
 #[no_mangle] pub extern "C" fn set_pure12(enabled: i32) { unsafe { CFG.pure12 = if enabled != 0 { 1 } else { 0 }; } }
 #[no_mangle] pub extern "C" fn set_stretch_mult(mult: f32) { unsafe { CFG.stretch_mult = scrub_f32(mult); } }
+#[no_mangle] pub extern "C" fn set_hop_samples(hop: i32) {
+    unsafe { CFG.hop_samples = hop.clamp(64, 8192); }
+}
+#[no_mangle] pub extern "C" fn set_locked_midi(midi: i32, range_cents: f32) {
+    unsafe {
+        CFG.locked_midi = if midi >= 21 && midi <= 108 { midi } else { 0 };
+        let rc = scrub_f32(range_cents);
+        CFG.locked_range_cents = if rc >= 25.0 && rc <= 300.0 { rc } else { 85.0 };
+    }
+}
 #[no_mangle] pub extern "C" fn set_temperament_offset(note_idx: i32, cents: f32) {
     if note_idx >= 0 && note_idx < 12 { unsafe { MEM.temperament[note_idx as usize] = scrub_f32(cents); } }
 }
@@ -307,9 +326,8 @@ pub extern "C" fn health_check() -> i32 {
 pub extern "C" fn calculate_optimal_curve() {
     unsafe {
         let ref_hz = CFG.ref_pitch;
-        let pure12_w = if CFG.pure12 != 0 { 0.55 } else { 0.15 };
         let mult = CFG.stretch_mult;
-        let mut raw_stretch = [0.0f32; 128];
+        let pure12 = CFG.pure12 != 0;
         let b_ref = if MEM.b_curve[69] > 0.0 { MEM.b_curve[69] } else { 0.00022 };
 
         let get_b = |idx: usize| -> f32 {
@@ -317,49 +335,117 @@ pub extern "C" fn calculate_optimal_curve() {
             if MEM.b_curve[c] > 0.0 { MEM.b_curve[c] } else { b_ref }
         };
 
-        // Cumulative Railsback integration outward from A4 (MIDI 69 = 0.0c):
-        // Integrates local 2:1 / 4:2 octave and 6:2 twelfth partial-coincidence stretch
-        // so high-treble B[C8] never retroactively inflates midrange octaves.
-        raw_stretch[69] = 0.0;
-        for m in 70..=108 {
-            let b_lo = get_b(m - 12);
-            let b_hi = get_b(m);
-            let b_12th = get_b(m - 19);
-            let oct_21 = 600.0 * log2_sym((1.0 + 4.0 * b_lo) / (1.0 + b_hi));
-            let oct_42 = 600.0 * log2_sym((1.0 + 16.0 * b_lo) / (1.0 + 4.0 * b_hi));
-            let w42 = if m >= 84 { 0.50 } else { 0.65 };
-            let oct_blend = (1.0 - w42) * oct_21 + w42 * oct_42;
-            let tw_62 = (12.0 / 19.0) * 600.0 * log2_sym((1.0 + 36.0 * b_12th) / (1.0 + 4.0 * b_hi));
-            let step_per_oct = ((1.0 - pure12_w) * oct_blend + pure12_w * tw_62).max(0.0);
-            raw_stretch[m] = raw_stretch[m - 1] + (step_per_oct / 12.0) * mult;
-        }
-        for m in (21..69).rev() {
+        // Global Weighted Least-Squares Coincidence-Partial Solver (Traditional Stretched ET):
+        // Minimizes sum_k w_k * ((x[j] - x[i]) - d_k)^2 + lam_s * sum (x[m] - x[m-1])^2
+        // across octaves (2:1, 4:2, 6:3), twelfths (3:1, 6:2), double octaves (4:1), and
+        // fifths (3:2) with smoothly tapered register weights, pinned at x[69] = 0.0c.
+        let mut x = [0.0f32; 128];
+        let mut diag = [0.0f32; 128];
+        let mut rhs = [0.0f32; 128];
+
+        let mut w12 = [0.0f32; 128]; let mut d12 = [0.0f32; 128];
+        let mut w19 = [0.0f32; 128]; let mut d19 = [0.0f32; 128];
+        let mut w24 = [0.0f32; 128]; let mut d24 = [0.0f32; 128];
+        let mut w7  = [0.0f32; 128]; let mut d7  = [0.0f32; 128];
+
+        // 1. Octaves (m -> m+12): smoothly tapered 2:1 / 4:2 / 6:3 blend
+        for m in 21..=96 {
             let b_lo = get_b(m);
             let b_hi = get_b(m + 12);
-            let b_12th = get_b((m + 19).min(108));
-            let oct_21 = 600.0 * log2_sym((1.0 + 4.0 * b_lo) / (1.0 + b_hi));
-            let oct_42 = 600.0 * log2_sym((1.0 + 16.0 * b_lo) / (1.0 + 4.0 * b_hi));
-            let oct_63 = 600.0 * log2_sym((1.0 + 36.0 * b_lo) / (1.0 + 9.0 * b_hi));
-            let oct_blend = if m <= 36 {
-                0.20 * oct_21 + 0.45 * oct_42 + 0.35 * oct_63
-            } else {
-                0.35 * oct_21 + 0.65 * oct_42
-            };
-            let tw_62 = (12.0 / 19.0) * 600.0 * log2_sym((1.0 + 36.0 * b_lo) / (1.0 + 4.0 * b_12th));
-            let step_per_oct = ((1.0 - pure12_w) * oct_blend + pure12_w * tw_62).max(0.0);
-            raw_stretch[m] = raw_stretch[m + 1] - (step_per_oct / 12.0) * mult;
+            let o21 = 600.0 * log2_sym((1.0 + 4.0 * b_lo) / (1.0 + b_hi));
+            let o42 = 600.0 * log2_sym((1.0 + 16.0 * b_lo) / (1.0 + 4.0 * b_hi));
+            let o63 = 600.0 * log2_sym((1.0 + 36.0 * b_lo) / (1.0 + 9.0 * b_hi));
+            let mf = m as f32;
+            let a63 = ((46.0 - mf) / 20.0).clamp(0.0, 1.0) * 0.45;
+            let a21 = ((mf - 56.0) / 24.0).clamp(0.0, 1.0) * 0.80 + 0.15;
+            let a42 = (1.0 - a63 - a21).max(0.0);
+            let norm = (a21 + a42 + a63).max(1e-6);
+            w12[m] = if pure12 { 1.6 } else { 3.0 };
+            d12[m] = (a21 * o21 + a42 * o42 + a63 * o63) / norm;
         }
 
-        let mut smooth_stretch = raw_stretch;
-        for m in 22..=107 {
-            smooth_stretch[m] = 0.25 * raw_stretch[m - 1] + 0.5 * raw_stretch[m] + 0.25 * raw_stretch[m + 1];
+        // 2. Twelfths (m -> m+19): 3:1 in mid/treble, 6:2 in bass/tenor
+        let tw_base = if pure12 { 1.9550009 } else { 0.0 };
+        for m in 21..=89 {
+            let b_lo = get_b(m);
+            let b_hi = get_b(m + 19);
+            let t31 = tw_base + 600.0 * log2_sym((1.0 + 9.0 * b_lo) / (1.0 + b_hi));
+            let t62 = tw_base + 600.0 * log2_sym((1.0 + 36.0 * b_lo) / (1.0 + 4.0 * b_hi));
+            let a62 = ((56.0 - (m as f32)) / 24.0).clamp(0.0, 1.0) * 0.70;
+            w19[m] = if pure12 { 2.4 } else { 0.75 };
+            d19[m] = (1.0 - a62) * t31 + a62 * t62;
         }
-        smooth_stretch[69] = 0.0;
+
+        // 3. Double Octaves (m -> m+24): 4:1 partial coincidence (tapered smoothly from C2..C6)
+        for m in 36..=84 {
+            let b_lo = get_b(m);
+            let b_hi = get_b(m + 24);
+            let ramp = (((m as f32) - 36.0) / 24.0).clamp(0.0, 1.0);
+            w24[m] = 0.25 + 2.15 * ramp;
+            d24[m] = 600.0 * log2_sym((1.0 + 16.0 * b_lo) / (1.0 + b_hi));
+        }
+
+        // 4. Fifths (m -> m+7): gentle bell-tapered anchor across A2..E5
+        for m in 40..=80 {
+            let b_lo = get_b(m);
+            let b_hi = get_b(m + 7);
+            let dist = ((m as f32) - 60.0).abs() / 20.0;
+            w7[m] = 0.35 * (1.0 - dist).clamp(0.0, 1.0);
+            d7[m] = 600.0 * log2_sym((1.0 + 9.0 * b_lo) / (1.0 + 4.0 * b_hi));
+        }
+
+        let lam_s = 0.12f32;
+        for m in 21..=108 {
+            let mut dg = 0.0f32;
+            let mut rh = 0.0f32;
+            if m <= 96  && w12[m] > 0.0 { dg += w12[m]; rh -= w12[m] * d12[m]; }
+            if m <= 89  && w19[m] > 0.0 { dg += w19[m]; rh -= w19[m] * d19[m]; }
+            if m <= 84  && w24[m] > 0.0 { dg += w24[m]; rh -= w24[m] * d24[m]; }
+            if m <= 101 && w7[m]  > 0.0 { dg += w7[m];  rh -= w7[m]  * d7[m]; }
+            if m >= 33 && w12[m - 12] > 0.0 { dg += w12[m - 12]; rh += w12[m - 12] * d12[m - 12]; }
+            if m >= 40 && w19[m - 19] > 0.0 { dg += w19[m - 19]; rh += w19[m - 19] * d19[m - 19]; }
+            if m >= 45 && w24[m - 24] > 0.0 { dg += w24[m - 24]; rh += w24[m - 24] * d24[m - 24]; }
+            if m >= 28 && w7[m - 7]   > 0.0 { dg += w7[m - 7];   rh += w7[m - 7]   * d7[m - 7]; }
+            if m > 21  { dg += lam_s; }
+            if m < 108 { dg += lam_s; }
+            diag[m] = dg.max(1e-6);
+            rhs[m] = rh;
+        }
+
+        for _iter in 0..110 {
+            for m in 21..=108 {
+                if m == 69 { x[69] = 0.0; continue; }
+                let mut sum = rhs[m];
+                if m <= 96  && w12[m] > 0.0 { sum += w12[m] * x[m + 12]; }
+                if m <= 89  && w19[m] > 0.0 { sum += w19[m] * x[m + 19]; }
+                if m <= 84  && w24[m] > 0.0 { sum += w24[m] * x[m + 24]; }
+                if m <= 101 && w7[m]  > 0.0 { sum += w7[m]  * x[m + 7]; }
+                if m >= 33 && w12[m - 12] > 0.0 { sum += w12[m - 12] * x[m - 12]; }
+                if m >= 40 && w19[m - 19] > 0.0 { sum += w19[m - 19] * x[m - 19]; }
+                if m >= 45 && w24[m - 24] > 0.0 { sum += w24[m - 24] * x[m - 24]; }
+                if m >= 28 && w7[m - 7]   > 0.0 { sum += w7[m - 7]   * x[m - 7]; }
+                if m > 21  { sum += lam_s * x[m - 1]; }
+                if m < 108 { sum += lam_s * x[m + 1]; }
+                let x_gs = sum / diag[m];
+                x[m] = x[m] + 1.45 * (x_gs - x[m]);
+            }
+        }
+        // 2 light 3-tap smoothing passes to eliminate any sub-0.1c lattice ripple, re-anchoring A4 = 0.0c
+        for _p in 0..2 {
+            let prev = x;
+            for m in 22..=107 {
+                x[m] = 0.25 * prev[m - 1] + 0.50 * prev[m] + 0.25 * prev[m + 1];
+            }
+        }
+        let anchor = x[69];
+        for m in 21..=108 { x[m] -= anchor; }
+        x[69] = 0.0;
 
         for m in 21..=108 {
             let et_hz = ref_hz * exp2_f32(((m as f32) - 69.0) / 12.0);
             let temp_c = MEM.temperament[m % 12];
-            let target_hz = et_hz * exp2_f32((smooth_stretch[m] + temp_c) / 1200.0);
+            let stretch_c = x[m] * mult;
+            let target_hz = et_hz * exp2_f32((stretch_c + temp_c) / 1200.0);
             MEM.stretch[m] = scrub_f32(1200.0 * log2_sym(target_hz / et_hz));
         }
     }
@@ -547,7 +633,7 @@ fn perform_fft() {
         // Cuts log2_sym + noise_floor work by ~4.7x with bit-identical results across the entire piano range.
         let quarter = HALF_FFT >> 1;
         let bin_hz = CFG.sample_rate / (FFT_SIZE as f32);
-        let needed_hi = (((4800.0 / bin_hz) as usize) + 16).min(HALF_FFT - 1);
+        let needed_hi = (((9600.0 / bin_hz) as usize) + 16).min(HALF_FFT - 1);
         let low_limit = needed_hi.min(quarter - 1);
         for k in 1..=low_limit {
             let mk = HALF_FFT - k;
@@ -626,6 +712,19 @@ fn refine_peak_bin(k: usize) -> f32 {
         let y0 = MEM.fft_mag[k - 1];
         let y1 = MEM.fft_mag[k];
         let y2 = MEM.fft_mag[k + 1];
+        // On a full 32768-pt Hann window, adjacent linear magnitudes satisfy the exact
+        // closed-form identity (Grandke): a_{+-1}/a_0 = (1 +- d)/(2 -+ d) -> 0.000 bin bias.
+        // Fall back to parabolic dB during onset-shortened zero-padded windows.
+        if CFG.active_len >= FFT_SIZE && y1 > -140.0 && y0 > -145.0 && y2 > -145.0 {
+            let a0 = 1.0f32;
+            let am = exp2_f32((y0 - y1) * 0.1660964); // 10^((y0 - y1)/20)
+            let ap = exp2_f32((y2 - y1) * 0.1660964);
+            let dr = (2.0 * ap - a0) / (a0 + ap);
+            let dl = -(2.0 * am - a0) / (a0 + am);
+            let delta = (ap * dr + am * dl) / (ap + am + 1e-12);
+            let clamped = if delta < -0.5 { -0.5 } else if delta > 0.5 { 0.5 } else { delta };
+            return (k as f32) + clamped;
+        }
         let denom = y0 - 2.0 * y1 + y2;
         if denom.abs() < 1e-6 { return k as f32; }
         let delta = 0.5 * (y0 - y2) / denom;
@@ -1209,7 +1308,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     for n_i in 1..=max_n {
                         let n = n_i as f32;
                         let fn_est = n * f_et * sqrt_f32(1.0 + b_try * n * n);
-                        if fn_est > 4600.0 { break; }
+                        let max_fn = if m >= 84 { 10500.0 } else { 4600.0 };
+                        if fn_est > max_fn { break; }
                         let exp_bin = (fn_est / bin_hz) as usize;
                         if exp_bin < min_bin || exp_bin >= HALF_FFT - 3 { continue; }
                         let max_sr = ((f_et * 0.40) / bin_hz) as usize;
@@ -1322,14 +1422,25 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let mut f_sum_w = 0.0f32;
         let mut f_sum_val = 0.0f32;
 
+        let m_est = ((69.0 + 12.0 * log2_sym(f0_refined / CFG.ref_pitch) + 0.5) as i32).clamp(21, 108) as usize;
+        if MEM.b_curve[m_est] > 0.0 && best_b_prior < MEM.b_curve[m_est] * 0.7 {
+            best_b_prior = MEM.b_curve[m_est];
+        }
+        let f0_pred_base = if m_est >= 84 && best_b_prior > 0.0 {
+            f0_refined / sqrt_f32(1.0 + best_b_prior)
+        } else {
+            f0_refined
+        };
+
         for h in 0..MAX_HARMONICS {
             let n = (h + 1) as f32;
-            let fn_prior = f0_refined * n * sqrt_f32(1.0 + best_b_prior * n * n);
+            let fn_prior = f0_pred_base * n * sqrt_f32(1.0 + best_b_prior * n * n);
             let expected_bin = (fn_prior / bin_hz) as usize;
             let base = h * 4;
             if expected_bin >= min_bin && expected_bin < HALF_FFT - 2 {
                 let max_sr = ((f0_refined * 0.40) / bin_hz) as usize;
-                let search_r = (((expected_bin as f32) * 0.036) as usize).max(2).min(max_sr.max(2)).min(16);
+                let sr_cap = if expected_bin > 2000 { 64 } else if expected_bin > 1000 { 32 } else { 16 };
+                let search_r = (((expected_bin as f32) * 0.036) as usize).max(2).min(max_sr.max(2)).min(sr_cap);
                 let lo = expected_bin.saturating_sub(search_r).max(1);
                 let hi = (expected_bin + search_r).min(HALF_FFT - 2);
                 let mut b_k = lo;
@@ -1423,14 +1534,22 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         }
 
         let midi_f = 69.0 + 12.0 * log2_sym(locked_pitch / CFG.ref_pitch);
-        let midi = ((midi_f + 0.5) as i32).clamp(21, 108);
+        let mut midi = ((midi_f + 0.5) as i32).clamp(21, 108);
+        if CFG.locked_midi >= 21 && CFG.locked_midi <= 108 {
+            let lock_et = CFG.ref_pitch * exp2_f32(((CFG.locked_midi as f32) - 69.0) / 12.0);
+            let lock_target = lock_et * exp2_f32(MEM.stretch[CFG.locked_midi as usize] / 1200.0);
+            let lock_cents = 1200.0 * log2_sym(locked_pitch / lock_target);
+            if lock_cents.abs() <= CFG.locked_range_cents {
+                midi = CFG.locked_midi;
+            }
+        }
         let et_hz = CFG.ref_pitch * exp2_f32(((midi as f32) - 69.0) / 12.0);
         let target_hz = et_hz * exp2_f32(MEM.stretch[midi as usize] / 1200.0);
         let cents = 1200.0 * log2_sym(locked_pitch / target_hz);
 
         if midi == CFG.last_midi { CFG.lock_frames += 1; } else { CFG.last_midi = midi; CFG.lock_frames = 1; }
 
-        let phase_inc = 2.0 * PI * (locked_pitch - target_hz) * (256.0 / CFG.sample_rate);
+        let phase_inc = 2.0 * PI * (locked_pitch - target_hz) * ((CFG.hop_samples as f32) / CFG.sample_rate);
         CFG.pll_phase += phase_inc;
         if CFG.pll_phase > PI { CFG.pll_phase -= 2.0 * PI; }
         if CFG.pll_phase < -PI { CFG.pll_phase += 2.0 * PI; }
@@ -1466,8 +1585,9 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             }
             if w_sum > 0.0 {
                 let rms_bins = sqrt_f32(w_var / w_sum);
-                // Subtract pure 32768-pt Hann mainlobe baseline (~0.50 bins)
-                let excess_bins = (rms_bins - 0.50).max(0.0);
+                // Subtract active-window Hann mainlobe baseline (~0.50 bins at 32768-pt, wider during onset ramp)
+                let hann_base = 0.50 * ((FFT_SIZE as f32) / ((CFG.active_len as f32).max(8192.0)));
+                let excess_bins = (rms_bins - hann_base).max(0.0);
                 if excess_bins > 0.0 {
                     let df_hz = excess_bins * bin_hz;
                     unison_width = (1200.0 * log2_sym(1.0 + df_hz / peak_freq)).min(25.0);

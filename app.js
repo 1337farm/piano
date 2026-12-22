@@ -230,7 +230,16 @@ export function processPassiveLearningAndAdvance() {
         } else if (AppState.pitchRaiseState === 2 && AppState.currentTuning[target]) {
             const measPitch = AppState.currentTuning[target];
             const measCents = 1200 * Math.log2(measPitch / finalTarget);
-            overpullCents = AcousticMath.calculateRawOverpull(measCents, target, AppState.maxOverpullLimit);
+            const secDeficits = {};
+            for (const [kStr, pHz] of Object.entries(AppState.currentTuning)) {
+                const km = Number(kStr);
+                if (km >= 21 && km <= 108 && pHz > 10) {
+                    const kEt = AppState.referencePitch * Math.pow(2, (km - 69) / 12);
+                    const kTgt = kEt * Math.pow(2, (Globals.uiF32[200 + km] || 0) / 1200);
+                    secDeficits[km] = 1200 * Math.log2(pHz / kTgt);
+                }
+            }
+            overpullCents = AcousticMath.calculateSectionalOverpull(measCents, target, secDeficits, AppState.maxOverpullLimit);
             if (targetDisp) {
                 targetDisp.innerText = `OVERPULL: ${overpullCents > 0 ? '+' : ''}${overpullCents.toFixed(1)}c`;
                 targetDisp.style.color = 'var(--frozen)';
@@ -259,10 +268,31 @@ export function processPassiveLearningAndAdvance() {
             }
         }
 
+        // Decoupled robust median B learning: inharmonicity B is a geometric string property
+        // valid even when a piano is up to +-65c out of tune (e.g. during Pitch-Raise Pass 1).
+        if (isValidStrike && bVal > 0.000005 && bVal < 0.025 && snr > 12.0 && Math.abs(cents) < 65.0) {
+            if (!AppState.bSamples) AppState.bSamples = {};
+            if (!AppState.bSamples[target]) AppState.bSamples[target] = [];
+            const buf = AppState.bSamples[target];
+            buf.push(bVal);
+            if (buf.length > 7) buf.shift();
+            if (buf.length >= 3) {
+                const sorted = buf.slice().sort((a, b) => a - b);
+                const medB = sorted[Math.floor(sorted.length / 2)];
+                if (!existingB || Math.abs(medB - existingB) / existingB > 0.02) {
+                    AppState.initialTensionMap[target] = medB;
+                    syncMapToWasm();
+                    triggerShadowSave();
+                }
+            }
+        }
+
         if (isValidStrike && bVal > 0.0000001 && bVal < 0.02 && AppState.confidenceBuckets[target] >= 100) {
-            AppState.initialTensionMap[target] = bVal;
-            syncMapToWasm();
-            triggerShadowSave();
+            if (!AppState.initialTensionMap[target]) {
+                AppState.initialTensionMap[target] = bVal;
+                syncMapToWasm();
+                triggerShadowSave();
+            }
         }
     }
 

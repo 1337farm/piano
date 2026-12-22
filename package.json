@@ -14,7 +14,8 @@
     "test:augment": "node tests/augment_stress.test.mjs",
     "test:audit": "node tests/anti_cheat_audit.test.mjs",
     "extend:short": "node scripts/extend_short_samples.mjs",
-    "forensics": "node scripts/forensics.mjs"
+    "forensics": "node scripts/forensics.mjs",
+    "test:metrology": "node tests/metrology.test.mjs"
   },
   "license": "LicenseRef-DanielWhite-Mandatory-Attribution-1.0",
   "_attribution": {
