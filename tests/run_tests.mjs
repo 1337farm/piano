@@ -667,6 +667,76 @@ await test('perf optimizations (event-driven worker, bulk SAB copy, batched stro
   console.log(`         WASM perf: ${msPerFrame.toFixed(3)} ms/frame (${Math.round(1000 / msPerFrame)} fps)`);
 });
 
+await test('onset-aware right-aligned Hann windowing & settings UI WASM badge placement', async () => {
+  wasm.init();
+  wasm.set_sample_rate(44100.0);
+  wasm.set_ref_pitch(440.0);
+  const ring = new Float32Array(mem.buffer, wasm.get_ptr_ring_buf(), 65536);
+  const statsF32 = new Float32Array(mem.buffer, wasm.get_ptr_stats(), 12);
+  const statsI32 = new Int32Array(mem.buffer, wasm.get_ptr_stats(), 12);
+  const fftMag = new Float32Array(mem.buffer, wasm.get_ptr_fft_mag(), 16384);
+
+  // 1. Fill ring with decaying A4 (440 Hz, MIDI 69) so full 32768-pt window is occupied
+  let head = 0;
+  for (let i = 0; i < 36864; i++) {
+    const t = i / 44100.0;
+    const env = 0.08 * Math.exp(-t * 2.0);
+    ring[head & 65535] = env * (Math.sin(2 * Math.PI * 440.0 * t) + 0.4 * Math.sin(2 * Math.PI * 880.0 * t));
+    head++;
+  }
+  wasm.process_audio(head & 65535);
+  assert.equal(statsI32[3], 69, `expected initial lock on A4 (69), got MIDI ${statsI32[3]} (${statsF32[0].toFixed(2)} Hz)`);
+
+  // 2. Strike a new loud C5 (523.2511 Hz, MIDI 72) for 8192 samples (~186 ms, <25% of 743 ms FFT).
+  //    With onset-aware right-aligned Hann windowing (active_len 12288 -> 16384 -> 20480 -> 24576),
+  //    the new strike must switch to MIDI 72 within 4 frames despite >550 ms of A4 still in the ring.
+  const fC5 = 523.2511306;
+  let switchedToC5 = false;
+  let peakC5OnsetDb = -150;
+  const c5Bin = Math.round(fC5 * 32768 / 44100.0);
+  for (let frame = 0; frame < 4; frame++) {
+    for (let j = 0; j < 2048; j++) {
+      const idx = frame * 2048 + j;
+      const t = idx / 44100.0;
+      ring[head & 65535] = 0.35 * (Math.sin(2 * Math.PI * fC5 * t) + 0.35 * Math.sin(2 * Math.PI * 2 * fC5 * t));
+      head++;
+    }
+    wasm.process_audio(head & 65535);
+    const localPeak = Math.max(fftMag[c5Bin - 1], fftMag[c5Bin], fftMag[c5Bin + 1]);
+    if (localPeak > peakC5OnsetDb) peakC5OnsetDb = localPeak;
+    if (statsI32[3] === 72) switchedToC5 = true;
+  }
+  assert.ok(switchedToC5, `onset-aware windowing should switch rapidly to C5 (72), got MIDI ${statsI32[3]} (${statsF32[0].toFixed(2)} Hz)`);
+  const errCents = Math.abs(1200 * Math.log2(statsF32[0] / fC5));
+  assert.ok(errCents < 15.0, `onset C5 pitch error too large: ${errCents.toFixed(2)}c`);
+
+  // 3. Continue C5 to steady-state (full 32768-pt window) and verify coherent-gain norm_db compensation
+  for (let frame = 0; frame < 18; frame++) {
+    for (let j = 0; j < 2048; j++) {
+      const idx = (frame + 4) * 2048 + j;
+      const t = idx / 44100.0;
+      ring[head & 65535] = 0.35 * (Math.sin(2 * Math.PI * fC5 * t) + 0.35 * Math.sin(2 * Math.PI * 2 * fC5 * t));
+      head++;
+    }
+    wasm.process_audio(head & 65535);
+  }
+  const steadyPeakDb = Math.max(fftMag[c5Bin - 1], fftMag[c5Bin], fftMag[c5Bin + 1]);
+  assert.ok(
+    peakC5OnsetDb > steadyPeakDb - 18.0 && Number.isFinite(steadyPeakDb) && steadyPeakDb > -20.0,
+    `onset/steady C5 peak out of expected range: onset=${peakC5OnsetDb.toFixed(1)} dB, steady=${steadyPeakDb.toFixed(1)} dB`
+  );
+
+  // 4. Verify UI badge move & redundant close button removal in index.html and style.css
+  const htmlSrc = await fs.readFile(path.join(ROOT, 'index.html'), 'utf8');
+  const cssSrc = await fs.readFile(path.join(ROOT, 'style.css'), 'utf8');
+  const brandBlock = htmlSrc.match(/<div class="brand">[\s\S]*?<\/div>/)?.[0] || '';
+  const menuHeadBlock = htmlSrc.match(/<div class="menu-head">[\s\S]*?<\/div>/)?.[0] || '';
+  assert.ok(!brandBlock.includes('id="wasm-build"'), '#wasm-build must not be in .brand title bar');
+  assert.ok(menuHeadBlock.includes('id="wasm-build"'), '#wasm-build must be inside .menu-head in #dropdown-menu');
+  assert.ok(!htmlSrc.includes('menu-close-btn'), 'redundant .menu-close-btn must be removed from index.html');
+  assert.ok(!cssSrc.includes('.menu-close-btn'), 'redundant .menu-close-btn rule must be removed from style.css');
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
