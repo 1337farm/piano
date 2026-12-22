@@ -12,6 +12,21 @@ const RING_SIZE = 65536;
 const RING_MASK = RING_SIZE - 1;
 const CANARY_MAGIC = 0xDEADBEEF;
 
+const SIMD_PROBE = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7b,
+    0x03, 0x02, 0x01, 0x00,
+    0x0a, 0x08, 0x01, 0x06, 0x00, 0x41, 0x00, 0xfd, 0x0f, 0x0b
+]);
+
+function supportsSimd() {
+    try {
+        return typeof WebAssembly !== 'undefined' && typeof WebAssembly.validate === 'function' && WebAssembly.validate(SIMD_PROBE);
+    } catch (_) {
+        return false;
+    }
+}
+
 let wasm = null;
 let memF32 = null;
 let memI32 = null;
@@ -34,9 +49,26 @@ self.onmessage = async (e) => {
             ringCtrlI32 = new Int32Array(msg.ringSab, 0, 16);
             ringF32 = new Float32Array(msg.ringSab, 64, RING_SIZE);
 
-            const res = await fetch(msg.wasmUrl || './engine.wasm');
-            const bytes = await res.arrayBuffer();
-            const { instance } = await WebAssembly.instantiate(bytes, {});
+            const baseUrl = msg.wasmUrl || './engine.wasm';
+            let instance = null;
+            let wasmVariant = 'scalar';
+            if (baseUrl === './engine.wasm' && supportsSimd()) {
+                try {
+                    const sRes = await fetch('./engine.simd.wasm');
+                    if (sRes.ok) {
+                        const sBytes = await sRes.arrayBuffer();
+                        ({ instance } = await WebAssembly.instantiate(sBytes, {}));
+                        wasmVariant = 'simd';
+                    }
+                } catch (_) {
+                    // Graceful fallback to universal scalar MVP engine.wasm
+                }
+            }
+            if (!instance) {
+                const res = await fetch(baseUrl);
+                const bytes = await res.arrayBuffer();
+                ({ instance } = await WebAssembly.instantiate(bytes, {}));
+            }
             wasm = instance.exports;
 
             const buf = wasm.memory.buffer;
@@ -50,7 +82,7 @@ self.onmessage = async (e) => {
             copyStretchToUi();
 
             Atomics.store(uiI32, 752, CANARY_MAGIC | 0);
-            self.postMessage({ type: 'READY', buildVersion: wasm.get_build_version() });
+            self.postMessage({ type: 'READY', buildVersion: wasm.get_build_version(), wasmVariant });
             running = true;
             dspLoop();
         } catch (err) {

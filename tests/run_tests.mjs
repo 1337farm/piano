@@ -902,6 +902,40 @@ await test('aural interval check beat-rate physics & guided target-lock SAB sync
   }
 });
 
+await test('worker.js SIMD128 auto-detection probe & engine.simd.wasm parity', async () => {
+  const workerSrc = await fs.readFile(path.join(ROOT, 'worker.js'), 'utf8');
+  assert.ok(workerSrc.includes('WebAssembly.validate(SIMD_PROBE)'), 'worker.js must probe SIMD128 via WebAssembly.validate');
+  assert.ok(workerSrc.includes('./engine.simd.wasm'), 'worker.js must attempt ./engine.simd.wasm when supported');
+  assert.ok(workerSrc.includes('wasmVariant'), 'worker.js READY message must report wasmVariant');
+
+  const simdProbe = new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7b,
+    0x03, 0x02, 0x01, 0x00,
+    0x0a, 0x08, 0x01, 0x06, 0x00, 0x41, 0x00, 0xfd, 0x0f, 0x0b,
+  ]);
+  assert.equal(WebAssembly.validate(simdProbe), true, 'SIMD_PROBE bytes must be a valid minimal SIMD128 module');
+
+  const simdPath = path.join(ROOT, 'engine.simd.wasm');
+  let simdBytes = null;
+  try { simdBytes = await fs.readFile(simdPath); } catch (_) { /* optional build artifact */ }
+  if (simdBytes) {
+    assert.equal(WebAssembly.validate(simdBytes), true, 'engine.simd.wasm must validate');
+    const { instance: sInst } = await WebAssembly.instantiate(simdBytes, {});
+    const sExp = sInst.exports;
+    assert.equal(sExp.get_build_version(), 201, 'engine.simd.wasm build version must be 201');
+    sExp.init();
+    const sMemF32 = new Float32Array(sExp.memory.buffer);
+    const sMemU32 = new Uint32Array(sExp.memory.buffer);
+    const hIdx = sExp.get_ptr_health() >>> 2;
+    const cIdx = sExp.get_ptr_canary() >>> 2;
+    sMemF32[hIdx] = 21.5;
+    sMemU32[cIdx] = 0xDEADBEEF;
+    assert.equal(sExp.health_check(), 1, 'engine.simd.wasm health_check must succeed');
+    assert.equal(sMemF32[hIdx + 1], 43.0, 'engine.simd.wasm health_check must double health_in');
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

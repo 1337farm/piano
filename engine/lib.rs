@@ -550,6 +550,7 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
         if CFG.onset_age < 999 {
             CFG.onset_age += 1;
         }
+
     }
 }
 
@@ -829,72 +830,99 @@ fn perform_fft() {
         }
 
 
-        // Only unpack bins 1 .. needed_hi (0..~4800 Hz, ~21% of spectrum) since piano DSP never reads >4700 Hz.
-        // Cuts log2_sym + noise_floor work by ~4.7x with bit-identical results across the entire piano range.
-        let quarter = HALF_FFT >> 1;
+        // Always unpack bins 1..base_hi (~0..4800 Hz) for peak scan & A0..B5 harmonics.
+        // Defer 4800..9600 Hz (needed only for C6..C8 n>=2 partials) to unpack_fft_upper().
         let bin_hz = CFG.sample_rate / (FFT_SIZE as f32);
+        let base_hi = (((4800.0 / bin_hz) as usize) + 16).min(HALF_FFT - 1);
         let needed_hi = (((9600.0 / bin_hz) as usize) + 16).min(HALF_FFT - 1);
+        LAST_UNPACK_HI = base_hi;
+        LAST_NEEDED_HI = needed_hi;
+        LAST_NORM_DB = norm_db;
+        LAST_UPD_NOISE = upd_noise;
+        unpack_fft_range(1, base_hi, norm_db, n_att, n_rel, upd_noise);
+    }
+}
+
+static mut LAST_UNPACK_HI: usize = 0;
+static mut LAST_NEEDED_HI: usize = 0;
+static mut LAST_NORM_DB: f32 = -84.288398;
+static mut LAST_UPD_NOISE: bool = false;
+
+#[inline(never)]
+fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, upd_noise: bool) {
+    unsafe {
+        let fft_re = (&raw const MEM.fft_re).cast::<f32>();
+        let fft_im = (&raw const MEM.fft_im).cast::<f32>();
+        let cos_tbl = (&raw const MEM.cos_tbl).cast::<f32>();
+        let sin_tbl = (&raw const MEM.sin_tbl).cast::<f32>();
+        let fft_mag = (&raw mut MEM.fft_mag).cast::<f32>();
+        let noise_floor = (&raw mut MEM.noise_floor).cast::<f32>();
+        let quarter = HALF_FFT >> 1;
         let unpack_norm_db = norm_db - 6.02059991; // absorbs the four 0.5* factors outside the loop
-        let low_limit = needed_hi.min(quarter - 1);
-        if upd_noise {
-            for k in 1..=low_limit {
-                let mk = HALF_FFT - k;
-                let ar = *fft_re.add(k);
-                let ai = *fft_im.add(k);
-                let br = *fft_re.add(mk);
-                let bi = *fft_im.add(mk);
-                let er = ar + br;
-                let ei = ai - bi;
-                let or = ai + bi;
-                let oi = br - ar;
-                let wr = *cos_tbl.add(k);
-                let wi = *sin_tbl.add(k);
-                let tr = wr * or - wi * oi;
-                let ti = wr * oi + wi * or;
-                let xkr = er + tr;
-                let xki = ei + ti;
-                let pwr_k = xkr * xkr + xki * xki;
-                let db_k = if pwr_k <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_k) + unpack_norm_db).max(-150.0) };
-                *fft_mag.add(k) = db_k;
-                let cur_k = *noise_floor.add(k);
-                let ak = if db_k > cur_k { n_att } else { n_rel };
-                *noise_floor.add(k) = cur_k + ak * (db_k - cur_k);
-            }
-        } else {
-            for k in 1..=low_limit {
-                let mk = HALF_FFT - k;
-                let ar = *fft_re.add(k);
-                let ai = *fft_im.add(k);
-                let br = *fft_re.add(mk);
-                let bi = *fft_im.add(mk);
-                let er = ar + br;
-                let ei = ai - bi;
-                let or = ai + bi;
-                let oi = br - ar;
-                let wr = *cos_tbl.add(k);
-                let wi = *sin_tbl.add(k);
-                let tr = wr * or - wi * oi;
-                let ti = wr * oi + wi * or;
-                let xkr = er + tr;
-                let xki = ei + ti;
-                let pwr_k = xkr * xkr + xki * xki;
-                let db_k = if pwr_k <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_k) + unpack_norm_db).max(-150.0) };
-                *fft_mag.add(k) = db_k;
+        let low_end = hi.min(quarter - 1);
+        if lo <= low_end {
+            if upd_noise {
+                for k in lo..=low_end {
+                    let mk = HALF_FFT - k;
+                    let ar = *fft_re.add(k);
+                    let ai = *fft_im.add(k);
+                    let br = *fft_re.add(mk);
+                    let bi = *fft_im.add(mk);
+                    let er = ar + br;
+                    let ei = ai - bi;
+                    let or = ai + bi;
+                    let oi = br - ar;
+                    let wr = *cos_tbl.add(k);
+                    let wi = *sin_tbl.add(k);
+                    let tr = wr * or - wi * oi;
+                    let ti = wr * oi + wi * or;
+                    let xkr = er + tr;
+                    let xki = ei + ti;
+                    let pwr_k = xkr * xkr + xki * xki;
+                    let db_k = if pwr_k <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_k) + unpack_norm_db).max(-150.0) };
+                    *fft_mag.add(k) = db_k;
+                    let cur_k = *noise_floor.add(k);
+                    let ak = if db_k > cur_k { n_att } else { n_rel };
+                    *noise_floor.add(k) = cur_k + ak * (db_k - cur_k);
+                }
+            } else {
+                for k in lo..=low_end {
+                    let mk = HALF_FFT - k;
+                    let ar = *fft_re.add(k);
+                    let ai = *fft_im.add(k);
+                    let br = *fft_re.add(mk);
+                    let bi = *fft_im.add(mk);
+                    let er = ar + br;
+                    let ei = ai - bi;
+                    let or = ai + bi;
+                    let oi = br - ar;
+                    let wr = *cos_tbl.add(k);
+                    let wi = *sin_tbl.add(k);
+                    let tr = wr * or - wi * oi;
+                    let ti = wr * oi + wi * or;
+                    let xkr = er + tr;
+                    let xki = ei + ti;
+                    let pwr_k = xkr * xkr + xki * xki;
+                    let db_k = if pwr_k <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_k) + unpack_norm_db).max(-150.0) };
+                    *fft_mag.add(k) = db_k;
+                }
             }
         }
-        // Only unpack >= N/4 if sample_rate is very low (< 19.2 kHz)
-        if needed_hi >= quarter {
-            let qr = *fft_re.add(quarter);
-            let qi = *fft_im.add(quarter);
-            let pwr_q = qr * qr + qi * qi;
-            let db_q = if pwr_q <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_q) + norm_db).max(-150.0) };
-            *fft_mag.add(quarter) = db_q;
-            if upd_noise {
-                let cur_q = *noise_floor.add(quarter);
-                let aq = if db_q > cur_q { n_att } else { n_rel };
-                *noise_floor.add(quarter) = cur_q + aq * (db_q - cur_q);
+        if hi >= quarter {
+            if lo <= quarter {
+                let qr = *fft_re.add(quarter);
+                let qi = *fft_im.add(quarter);
+                let pwr_q = qr * qr + qi * qi;
+                let db_q = if pwr_q <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_q) + norm_db).max(-150.0) };
+                *fft_mag.add(quarter) = db_q;
+                if upd_noise {
+                    let cur_q = *noise_floor.add(quarter);
+                    let aq = if db_q > cur_q { n_att } else { n_rel };
+                    *noise_floor.add(quarter) = cur_q + aq * (db_q - cur_q);
+                }
             }
-            for mk in (quarter + 1)..=needed_hi {
+            let hi_start = lo.max(quarter + 1);
+            for mk in hi_start..=hi {
                 let k = HALF_FFT - mk;
                 let ar = *fft_re.add(k);
                 let ai = *fft_im.add(k);
@@ -1678,6 +1706,10 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
 
 
         let m_est = ((69.0 + 12.0 * log2_sym(f0_refined / CFG.ref_pitch) + 0.5) as i32).clamp(21, 108) as usize;
+        if m_est >= 84 && LAST_UNPACK_HI < LAST_NEEDED_HI {
+            unpack_fft_range(LAST_UNPACK_HI + 1, LAST_NEEDED_HI, LAST_NORM_DB, CFG.noise_att, CFG.noise_rel, LAST_UPD_NOISE);
+            LAST_UNPACK_HI = LAST_NEEDED_HI;
+        }
         if MEM.b_curve[m_est] > 0.0 && best_b_prior < MEM.b_curve[m_est] * 0.7 {
             best_b_prior = MEM.b_curve[m_est];
         }
