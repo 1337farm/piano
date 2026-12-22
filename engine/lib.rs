@@ -510,8 +510,14 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
     unsafe {
         let mask = RING_SIZE - 1;
         let start = ((ring_head as usize).wrapping_sub(FFT_SIZE)) & mask;
-        for i in 0..FFT_SIZE {
-            MEM.unroll[i] = scrub_f32(MEM.ring_buf[(start + i) & mask]);
+        let unroll_p = (&raw mut MEM.unroll).cast::<f32>();
+        let ring_p = (&raw const MEM.ring_buf).cast::<f32>();
+        let first = (RING_SIZE - start).min(FFT_SIZE);
+        for i in 0..first {
+            *unroll_p.add(i) = scrub_f32(*ring_p.add(start + i));
+        }
+        for i in first..FFT_SIZE {
+            *unroll_p.add(i) = scrub_f32(*ring_p.add(i - first));
         }
 
 
@@ -568,8 +574,8 @@ fn perform_fft() {
             for k in 0..HALF_FFT {
                 let rev = *bitrev.add(k) as usize;
                 let i2 = k << 1;
-                *fft_re.add(rev) = scrub_f32(*unroll.add(i2) * *hann.add(i2));
-                *fft_im.add(rev) = scrub_f32(*unroll.add(i2 + 1) * *hann.add(i2 + 1));
+                *fft_re.add(rev) = *unroll.add(i2) * *hann.add(i2);
+                *fft_im.add(rev) = *unroll.add(i2 + 1) * *hann.add(i2 + 1);
             }
         } else {
             let pad = FFT_SIZE - active_len;
@@ -588,8 +594,8 @@ fn perform_fft() {
                 let h1_idx = (((j0 + 1) as f32) * ratio) as usize;
                 let w0 = *hann.add(h0_idx.min(FFT_SIZE - 1));
                 let w1 = *hann.add(h1_idx.min(FFT_SIZE - 1));
-                *fft_re.add(rev) = scrub_f32(*unroll.add(i2) * w0);
-                *fft_im.add(rev) = scrub_f32(*unroll.add(i2 + 1) * w1);
+                *fft_re.add(rev) = *unroll.add(i2) * w0;
+                *fft_im.add(rev) = *unroll.add(i2 + 1) * w1;
             }
         }
 
@@ -702,6 +708,7 @@ fn perform_fft() {
 
 
         // Radix-4 Stages len = 64, 256, 1024, 4096, 16384
+        // Keep i-outer/j-inner for L1 cache locality; derive w2 = w1^2 to eliminate 2 table loads/butterfly.
         let mut len = 64usize;
         while len <= HALF_FFT {
             let q = len >> 2;
@@ -746,14 +753,12 @@ fn perform_fft() {
                     let i2 = i1 + q;
                     let i3 = i2 + q;
 
-
                     let w1r = *cos_tbl.add(k);
                     let w1i = *sin_tbl.add(k);
-                    let w2r = *cos_tbl.add(k << 1);
-                    let w2i = *sin_tbl.add(k << 1);
+                    let w2r = w1r * w1r - w1i * w1i;
+                    let w2i = 2.0 * w1r * w1i;
                     let w3r = w1r * w2r - w1i * w2i;
                     let w3i = w1r * w2i + w1i * w2r;
-
 
                     let t0r = *fft_re.add(i0);
                     let t0i = *fft_im.add(i0);
@@ -764,14 +769,12 @@ fn perform_fft() {
                     let x3r = *fft_re.add(i3);
                     let x3i = *fft_im.add(i3);
 
-
                     let t1r = w1r * x1r - w1i * x1i;
                     let t1i = w1r * x1i + w1i * x1r;
                     let t2r = w2r * x2r - w2i * x2i;
                     let t2i = w2r * x2i + w2i * x2r;
                     let t3r = w3r * x3r - w3i * x3i;
                     let t3i = w3r * x3i + w3i * x3r;
-
 
                     let a0r = t0r + t2r;
                     let a0i = t0i + t2i;
@@ -782,7 +785,6 @@ fn perform_fft() {
                     let b1r = t1r - t3r;
                     let b1i = t1i - t3i;
 
-
                     *fft_re.add(i0) = a0r + b0r;
                     *fft_im.add(i0) = a0i + b0i;
                     *fft_re.add(i2) = a0r - b0r;
@@ -791,7 +793,6 @@ fn perform_fft() {
                     *fft_im.add(i1) = a1i - b1r;
                     *fft_re.add(i3) = a1r - b1i;
                     *fft_im.add(i3) = a1i + b1r;
-
 
                     k += step;
                 }
@@ -987,6 +988,23 @@ fn est_piano_b(freq: f32) -> f32 {
 }
 
 
+#[inline(never)]
+fn reset_no_lock() -> i32 {
+    unsafe {
+        MEM.stats[0] = 0.0;
+        MEM.stats[1] = 0.0;
+        MEM.stats[2] = 0.0;
+        MEM.stats[3] = f32::from_bits(0u32);
+        MEM.stats[4] = 0.0;
+        MEM.stats[5] = 0.0;
+        MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
+        MEM.stats[7] = f32::from_bits(0u32);
+        MEM.stats[11] = 0.0;
+        CFG.lock_frames = 0;
+        0
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn process_audio(ring_head: i32) -> i32 {
     unsafe {
@@ -1040,11 +1058,13 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         };
 
 
+        let mag_ptr = (&raw const MEM.fft_mag).cast::<f32>();
         for k in min_bin..max_bin {
-            let db = MEM.fft_mag[k];
+            let db = *mag_ptr.add(k);
+            if db <= -92.0 || db < *mag_ptr.add(k - 1) || db < *mag_ptr.add(k + 1) { continue; }
             let freq = (k as f32) * bin_hz;
             let floor_db = if freq > 2000.0 { -92.0 } else if freq >= 1000.0 { -84.0 } else if freq >= 250.0 { -82.0 } else { -72.0 };
-            if db > floor_db && db >= MEM.fft_mag[k - 1] && db >= MEM.fft_mag[k + 1] {
+            if db > floor_db {
                 let prom = local_prominence(k);
                 let snr = db - MEM.noise_floor[k];
                 let base_prom: f32 = if freq > 2000.0 { 6.5 } else if freq < 90.0 { 8.5 } else { 5.0 };
@@ -1174,17 +1194,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
 
 
         if top_cnt == 0 {
-            MEM.stats[0] = 0.0;
-            MEM.stats[1] = 0.0;
-            MEM.stats[2] = 0.0;
-            MEM.stats[3] = f32::from_bits(0u32);
-            MEM.stats[4] = 0.0;
-            MEM.stats[5] = 0.0;
-            MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
-            MEM.stats[7] = f32::from_bits(0u32);
-            MEM.stats[11] = 0.0;
-            CFG.lock_frames = 0;
-            return 0;
+            return reset_no_lock();
         }
 
 
@@ -1325,17 +1335,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 if has_odd_piano { break; }
             }
             if !has_odd_piano {
-                MEM.stats[0] = 0.0;
-                MEM.stats[1] = 0.0;
-                MEM.stats[2] = 0.0;
-                MEM.stats[3] = f32::from_bits(0u32);
-                MEM.stats[4] = 0.0;
-                MEM.stats[5] = 0.0;
-                MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
-                MEM.stats[7] = f32::from_bits(0u32);
-                MEM.stats[11] = 0.0;
-                CFG.lock_frames = 0;
-                return 0;
+                return reset_no_lock();
             }
         }
 
@@ -1368,17 +1368,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 }
             }
             if (bass_harm < 2 || !strong_upper || sharp_upper < 2) && local_prominence(peak_bin) < 26.0 {
-                MEM.stats[0] = 0.0;
-                MEM.stats[1] = 0.0;
-                MEM.stats[2] = 0.0;
-                MEM.stats[3] = f32::from_bits(0u32);
-                MEM.stats[4] = 0.0;
-                MEM.stats[5] = 0.0;
-                MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
-                MEM.stats[7] = f32::from_bits(0u32);
-                MEM.stats[11] = 0.0;
-                CFG.lock_frames = 0;
-                return 0;
+                return reset_no_lock();
             }
         }
 
@@ -1809,17 +1799,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         // local spectral prominence (>= 30 dB at one or more partials), whereas room rumble
         // and brown-noise ghost locks stay flat (< 14 dB).
         if locked_pitch < 250.0 && max_h_prom < 14.0 {
-            MEM.stats[0] = 0.0;
-            MEM.stats[1] = 0.0;
-            MEM.stats[2] = 0.0;
-            MEM.stats[3] = f32::from_bits(0u32);
-            MEM.stats[4] = 0.0;
-            MEM.stats[5] = 0.0;
-            MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
-            MEM.stats[7] = f32::from_bits(0u32);
-            MEM.stats[11] = 0.0;
-            CFG.lock_frames = 0;
-            return 0;
+            return reset_no_lock();
         }
 
         let midi_f = 69.0 + 12.0 * log2_sym(locked_pitch / CFG.ref_pitch);
