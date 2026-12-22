@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 Daniel White (1337farm) — All Rights Reserved
+// SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+// Canonical terms: https://github.com/1337farm/licensing
+// PUBLIC SOURCE CODE IS NOT OPEN SOURCE. Human-only non-blanket permission required;
+// unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
+
 // Anti-cheating & anti-overfitting audit for Maestro Piano Tuner (engine.wasm).
 // Verifies physical generalization across reference pitches, sample rates, gain levels,
 // unseen augmentation seeds, real multi-harmonic tones at 50/60 Hz, and static source hygiene.

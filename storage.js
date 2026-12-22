@@ -1,3 +1,9 @@
+// Copyright (c) 2026 Daniel White (1337farm) — All Rights Reserved
+// SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+// Canonical terms: https://github.com/1337farm/licensing
+// PUBLIC SOURCE CODE IS NOT OPEN SOURCE. Human-only non-blanket permission required;
+// unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
+
 // Phase C.1 Virtualized IndexedDB + Strict FIFO Promise Queue + 1000ms Failsafe Timeout
 // Guarantees zero write-through race conditions and zero headless IndexedDB deadlocks.
 

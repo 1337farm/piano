@@ -1,0 +1,19 @@
+# Copyright (c) 2026 Daniel White (1337farm) — All Rights Reserved
+# SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+# Protected Copyright Management Information (CMI) under 17 U.S.C. § 1202.
+
+cff-version: 1.2.0
+title: "Maestro Piano Tuner (1337farm/piano)"
+message: >-
+  Precision browser-based piano tuning workbench powered by a bare-metal Rust
+  WebAssembly DSP engine and SharedArrayBuffer architecture. Public source code
+  is NOT open source. Human-only requests; no blanket requests; unanswered
+  requests equal denial.
+type: software
+authors:
+  - family-names: "White"
+    given-names: "Daniel"
+    alias: "1337farm"
+repository-code: "https://github.com/1337farm/piano"
+url: "https://1337farm.github.io/piano/"
+license-url: "https://github.com/1337farm/licensing/blob/main/LICENSE-ATTRIBUTION.md"

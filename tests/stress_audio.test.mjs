@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 Daniel White (1337farm) — All Rights Reserved
+// SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+// Canonical terms: https://github.com/1337farm/licensing
+// PUBLIC SOURCE CODE IS NOT OPEN SOURCE. Human-only non-blanket permission required;
+// unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
+
 // Programmatic acoustic stress tests using real Salamander Grand Piano WAVs
 // augmented with room noise, HVAC/mains hum, sympathetic "sister" string resonance,
 // unison detuning/beating, keybed thump, and mic preamp soft-clipping.

@@ -75,3 +75,16 @@ npm run test:corpus -- --dir tests/samples --tol-cents 100 --min-accuracy 100
 | `meta_piano` | Meta Open Sound Studio Piano (CC0) | 352 |
 | `splendid_grand` | AKAI Splendid Grand (Steinway, 4 vel, PD) | 222 |
 | **Total** | **5 Real Acoustic Pianos** | **715** |
+
+## Live Web App (GitHub Pages)
+
+Run directly in any modern browser at **https://1337farm.github.io/piano/** (uses `coi-serviceworker.js` to provide `COOP: same-origin` / `COEP: require-corp` cross-origin isolation for `SharedArrayBuffer` on static hosting).
+
+## License & Attribution
+
+**Copyright (c) 2026 Daniel White (`1337farm`) — All Rights Reserved**  
+**SPDX-License-Identifier:** `LicenseRef-DanielWhite-Mandatory-Attribution-1.0`
+
+**Public Source Code Is NOT Open Source.** This repository is source-available publication only and is governed by [`LICENSE-ATTRIBUTION.md`](./LICENSE-ATTRIBUTION.md) and the canonical licensing hub at [`https://github.com/1337farm/licensing`](https://github.com/1337farm/licensing). Third-party acoustic test samples in `tests/samples/` remain under their respective original licenses (CC-BY 3.0 / CC0 / Public Domain).
+
+- **Private Licensing & Permission Requests (Human-Only, Non-Blanket)**: [Submit Request Form](https://docs.google.com/forms/d/e/1FAIpQLSdo4cs7_PUKKlKlDP1iEcE_DzQIKUlQMoAOXdUekaiAJDZHSw/viewform)

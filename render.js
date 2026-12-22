@@ -1,3 +1,9 @@
+// Copyright (c) 2026 Daniel White (1337farm) — All Rights Reserved
+// SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+// Canonical terms: https://github.com/1337farm/licensing
+// PUBLIC SOURCE CODE IS NOT OPEN SOURCE. Human-only non-blanket permission required;
+// unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
+
 // Layer 2 module: Canvas / Strobe / Graph rendering (strictly no app.js import)
 // Preserves Dan's organic 0.11344 needle easing physics.
 import { AppState, Globals } from './state.js';

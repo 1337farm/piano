@@ -15,5 +15,15 @@
     "test:audit": "node tests/anti_cheat_audit.test.mjs",
     "extend:short": "node scripts/extend_short_samples.mjs",
     "forensics": "node scripts/forensics.mjs"
+  },
+  "license": "LicenseRef-DanielWhite-Mandatory-Attribution-1.0",
+  "_attribution": {
+    "author": "Daniel White",
+    "handle": "1337farm",
+    "license": "LicenseRef-DanielWhite-Mandatory-Attribution-1.0",
+    "canonical_terms": "https://github.com/1337farm/licensing",
+    "request_form_url": "https://docs.google.com/forms/d/e/1FAIpQLSdo4cs7_PUKKlKlDP1iEcE_DzQIKUlQMoAOXdUekaiAJDZHSw/viewform",
+    "cmi_statute": "17 U.S.C. \u00a7 1202",
+    "rights": "All Rights Reserved \u2014 Public Source Code Is NOT Open Source"
   }
 }

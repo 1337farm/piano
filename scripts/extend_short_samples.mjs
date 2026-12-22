@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 Daniel White (1337farm) — All Rights Reserved
+// SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+// Canonical terms: https://github.com/1337farm/licensing
+// PUBLIC SOURCE CODE IS NOT OPEN SOURCE. Human-only non-blanket permission required;
+// unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
+
 // Sustain-loop extender for short real piano WAV recordings.
 // Preserves ONE real attack, loops the middle sustain region with zero-crossing
 // alignment + equal-power raised-cosine crossfades, and applies ONE smooth decay tail.

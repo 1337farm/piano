@@ -1,4 +1,10 @@
 #!/usr/bin/env node
+// Copyright (c) 2026 Daniel White (1337farm) — All Rights Reserved
+// SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+// Canonical terms: https://github.com/1337farm/licensing
+// PUBLIC SOURCE CODE IS NOT OPEN SOURCE. Human-only non-blanket permission required;
+// unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
+
 // Spectral forensics & root-cause diagnostic tool for Maestro Piano Tuner.
 // Zero dependencies — uses pure-JS 32768-pt Hann FFT matching engine.wasm resolution.
 //
