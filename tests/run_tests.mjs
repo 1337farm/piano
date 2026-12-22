@@ -617,6 +617,34 @@ await test('cumulative Railsback curve physics, doorbell vs tickMain race immuni
   assert.ok(!appSrc.includes('tempOffset / 1200'), 'app.js must not double-apply temperament offset');
 });
 
+await test('syncMapToWasm preserves U-shaped defaultB, menu sliders wired, Pure 12th toggle & COI guard present', async () => {
+  const sab = new SharedArrayBuffer(512 * 1024);
+  Globals.uiSab = sab;
+  Globals.uiF32 = new Float32Array(sab);
+  Globals.uiI32 = new Int32Array(sab);
+  Globals.isWorkerReady = true;
+
+  // Empty initialTensionMap must preserve U-shaped InharmonicityMath.defaultB (never flat 0.0001)
+  appMod.AppState.initialTensionMap = {};
+  appMod.syncMapToWasm();
+  assert.ok(Globals.uiF32[601 + 21] > Globals.uiF32[601 + 42], 'A0 default B must exceed bass-break F#2 B');
+  assert.ok(Globals.uiF32[601 + 108] > Globals.uiF32[601 + 69] * 5, 'C8 default B must climb steeply above A4');
+
+  // Single-anchor map must proportionally scale U-shaped defaultB rather than flattening all 88 keys
+  appMod.AppState.initialTensionMap = { 69: InharmonicityMath.defaultB(69) * 1.5 };
+  appMod.syncMapToWasm();
+  assert.ok(Math.abs(Globals.uiF32[601 + 108] - InharmonicityMath.defaultB(108) * 1.5) < 1e-6, '1-key map scales proportionally');
+  appMod.AppState.initialTensionMap = {};
+
+  // Verify slider bindings, Pure 12th toggle, and COI guard in app.js & index.html
+  const appSrc = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
+  for (const id of ['refSlider', 'gainSlider', 'stretchMultSlider', 'opLimitSlider']) {
+    assert.ok(appSrc.includes(`'${id}'`), `app.js must bind input listener for ${id}`);
+  }
+  assert.ok(appSrc.includes('export function togglePure12'), 'togglePure12 exported');
+  assert.ok(appSrc.includes('ENABLING CROSS-ORIGIN ISOLATION'), 'COI first-visit reload guard present');
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

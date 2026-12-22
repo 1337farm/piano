@@ -372,6 +372,10 @@ export function loadSettings() {
     AppState.displayConfidenceLimit = s.conf;
     AppState.maxOverpullLimit = s.opLimit;
     AppState.isPure12th = s.pure12;
+    if ($('pure12-btn')) {
+        $('pure12-btn').innerText = AppState.isPure12th ? 'PURE 12TH: ON' : 'PURE 12TH: OFF';
+        $('pure12-btn').classList.toggle('active-frozen', AppState.isPure12th);
+    }
     AppState.stretchMultiplier = s.stretchMult;
 
     ['gain', 'prom', 'clarity', 'subTol', 'bassSnr', 'strobe', 'grace', 'transThresh', 'trebleComp', 'envReset', 'nAtt', 'nRel', 'nHold', 'gAtt', 'gRel', 'conf', 'opLimit', 'stretchMult'].forEach((k, i) => {
@@ -463,7 +467,43 @@ export async function initApp() {
     syncMapToWasm();
     drawGraph();
     loadSettings();
+    bindControlListeners();
     bindLongPress();
+}
+
+export function bindControlListeners() {
+    if (typeof document === 'undefined') return;
+    const bindSlider = (id, onUpdate) => {
+        const el = $(id);
+        if (!el || el.dataset.bound === '1') return;
+        el.dataset.bound = '1';
+        el.addEventListener('input', () => {
+            onUpdate(+el.value);
+            saveSettings();
+            Globals.forceGraphRedraw = true;
+        });
+    };
+    bindSlider('refSlider', (v) => {
+        const hz = [432, 440, 442][v] ?? 440;
+        const rv = $('refVal');
+        if (rv) rv.innerText = `${hz} Hz`;
+        AppState.referencePitch = hz;
+    });
+    bindSlider('gainSlider', (v) => {
+        const gv = $('gainVal');
+        if (gv) gv.innerText = `${v.toFixed(3)}x`;
+        try { if (Globals.gainNode) Globals.gainNode.gain.value = v || 1.0; } catch (e) {}
+    });
+    bindSlider('stretchMultSlider', (v) => {
+        const sv = $('stretchMultVal');
+        if (sv) sv.innerText = `${v.toFixed(2)}x`;
+        AppState.stretchMultiplier = v;
+    });
+    bindSlider('opLimitSlider', (v) => {
+        const ov = $('opLimitVal');
+        if (ov) ov.innerText = `${v.toFixed(1)} c`;
+        AppState.maxOverpullLimit = v;
+    });
 }
 
 export function closeOverlay(id) {
@@ -489,6 +529,18 @@ export function toggleFps(e) {
     if ($('fps-display')) $('fps-display').style.display = AppState.isFpsEnabled ? 'block' : 'none';
     if ($('fps-btn')) { $('fps-btn').innerText = AppState.isFpsEnabled ? 'FPS: ON' : 'FPS: OFF'; $('fps-btn').classList.toggle('active-adv', AppState.isFpsEnabled); }
     saveSettings();
+}
+
+export function togglePure12(e) {
+    sp(e);
+    AppState.isPure12th = !AppState.isPure12th;
+    const b = $('pure12-btn');
+    if (b) {
+        b.innerText = AppState.isPure12th ? 'PURE 12TH: ON' : 'PURE 12TH: OFF';
+        b.classList.toggle('active-frozen', AppState.isPure12th);
+    }
+    saveSettings();
+    Globals.forceGraphRedraw = true;
 }
 
 export function toggleAdvanced(e) {
@@ -590,7 +642,7 @@ export const __TEST_API__ = {
     setGuidedNoteFromList,
     get syncChannel() { return syncChannel; },
     toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided, clearAll, resetDefaults,
-    toggleFps, toggleAdvanced, toggleMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
+    toggleFps, togglePure12, bindControlListeners, toggleAdvanced, toggleMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
     toggleAutoAdvance, cycleSamplingTier, processPassiveLearningAndAdvance, syncMapToWasm, cycleStrobeGear, cycleTemperament,
     get isWorkerReady() { return Globals.isWorkerReady; }, set isWorkerReady(v) { Globals.isWorkerReady = v; },
     get uiI32() { return Globals.uiI32; }, set uiI32(v) { Globals.uiI32 = v; },
@@ -625,7 +677,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     Object.assign(window, {
         toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided,
-        clearAll, quickSave, resetDefaults, toggleFps, toggleAdvanced, toggleMenu,
+        clearAll, quickSave, resetDefaults, toggleFps, togglePure12, toggleAdvanced, toggleMenu,
         closeOverlay, closeAllOverlays, toggleInhGraph, toggleList, toggleAutoAdvance,
         cycleSamplingTier, cycleStrobeGear, cycleTemperament, setGuidedNoteFromList
     });
@@ -635,9 +687,29 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
         else boot();
 
+        if (!window.crossOriginIsolated && typeof SharedArrayBuffer === 'undefined') {
+            const tp = $('tap-prompt');
+            if (tp) {
+                tp.innerText = window.isSecureContext
+                    ? 'ENABLING CROSS-ORIGIN ISOLATION — RELOADING...'
+                    : 'REQUIRES HTTPS OR LOCALHOST FOR SHAREDARRAYBUFFER';
+            }
+        }
+
         const startHandler = async (e) => {
             if (e && e.target && e.target.closest && e.target.closest('button, a, input, select, .overlay, .dropdown-content')) return;
             if (Globals.activeSource || Globals.isInitializing) return;
+            if (typeof SharedArrayBuffer === 'undefined') {
+                showInfoToast(
+                    'ACTIVATING ISOLATION',
+                    window.isSecureContext
+                        ? 'Cross-origin isolation is initializing; page will reload automatically.'
+                        : 'Open over HTTPS or localhost to enable SharedArrayBuffer.',
+                    3000,
+                    false
+                );
+                return;
+            }
             const tp = $('tap-prompt');
             if (tp) tp.style.display = 'none';
             await startSystem(processPassiveLearningAndAdvance);

@@ -82,11 +82,17 @@ export const InharmonicityMath = {
             if (keys.length === 0) {
                 b = InharmonicityMath.defaultB(m);
             } else if (keys.length === 1) {
-                b = calibratedNotes[keys[0]];
+                const k0 = keys[0];
+                const scale = calibratedNotes[k0] / InharmonicityMath.defaultB(k0);
+                b = InharmonicityMath.defaultB(m) * scale;
             } else if (m <= keys[0]) {
-                b = calibratedNotes[keys[0]];
+                const k0 = keys[0];
+                const scale = calibratedNotes[k0] / InharmonicityMath.defaultB(k0);
+                b = InharmonicityMath.defaultB(m) * scale;
             } else if (m >= keys[keys.length - 1]) {
-                b = calibratedNotes[keys[keys.length - 1]];
+                const kl = keys[keys.length - 1];
+                const scale = calibratedNotes[kl] / InharmonicityMath.defaultB(kl);
+                b = InharmonicityMath.defaultB(m) * scale;
             } else {
                 let k1 = keys[0], k2 = keys[keys.length - 1];
                 for (let i = 0; i < keys.length - 1; i++) {

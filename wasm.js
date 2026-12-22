@@ -48,14 +48,20 @@ export function syncMapToWasm() {
     const denseB = new Float32Array(128).fill(0);
 
     if (keys.length === 0) {
-        for (let i = 21; i <= 108; i++) denseB[i] = 0.0001;
+        for (let i = 21; i <= 108; i++) denseB[i] = InharmonicityMath.defaultB(i);
     } else if (keys.length === 1) {
-        for (let i = 21; i <= 108; i++) denseB[i] = AppState.initialTensionMap[keys[0]];
+        const k0 = keys[0];
+        const scale = AppState.initialTensionMap[k0] / InharmonicityMath.defaultB(k0);
+        for (let i = 21; i <= 108; i++) denseB[i] = InharmonicityMath.defaultB(i) * scale;
     } else {
         let seg = 0;
+        const kFirst = keys[0];
+        const kLast = keys[keys.length - 1];
+        const scaleFirst = AppState.initialTensionMap[kFirst] / InharmonicityMath.defaultB(kFirst);
+        const scaleLast = AppState.initialTensionMap[kLast] / InharmonicityMath.defaultB(kLast);
         for (let i = 21; i <= 108; i++) {
-            if (i <= keys[0]) denseB[i] = AppState.initialTensionMap[keys[0]];
-            else if (i >= keys[keys.length - 1]) denseB[i] = AppState.initialTensionMap[keys[keys.length - 1]];
+            if (i <= kFirst) denseB[i] = InharmonicityMath.defaultB(i) * scaleFirst;
+            else if (i >= kLast) denseB[i] = InharmonicityMath.defaultB(i) * scaleLast;
             else {
                 while (seg + 1 < keys.length && keys[seg + 1] <= i) seg++;
                 const k1 = keys[seg];
