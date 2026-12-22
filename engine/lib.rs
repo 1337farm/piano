@@ -479,9 +479,13 @@ fn perform_fft() {
             }
         }
 
-        // Bins 1 .. QUARTER_FFT-1 paired with HALF_FFT - k
+        // Only unpack bins 1 .. needed_hi (0..~4800 Hz, ~21% of spectrum) since piano DSP never reads >4700 Hz.
+        // Cuts log2_sym + noise_floor work by ~4.7x with bit-identical results across the entire piano range.
         let quarter = HALF_FFT >> 1;
-        for k in 1..quarter {
+        let bin_hz = CFG.sample_rate / (FFT_SIZE as f32);
+        let needed_hi = (((4800.0 / bin_hz) as usize) + 16).min(HALF_FFT - 1);
+        let low_limit = needed_hi.min(quarter - 1);
+        for k in 1..=low_limit {
             let mk = HALF_FFT - k;
             let ar = *fft_re.add(k);
             let ai = *fft_im.add(k);
@@ -504,25 +508,14 @@ fn perform_fft() {
             let db_k = if pwr_k <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_k) + NORM_DB).max(-150.0) };
             *fft_mag.add(k) = db_k;
 
-            let xmr = er - tr;
-            let xmi = ti - ei;
-            let pwr_m = xmr * xmr + xmi * xmi;
-            let db_m = if pwr_m <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_m) + NORM_DB).max(-150.0) };
-            *fft_mag.add(mk) = db_m;
-
             if upd_noise {
                 let cur_k = *noise_floor.add(k);
                 let ak = if db_k > cur_k { n_att } else { n_rel };
                 *noise_floor.add(k) = cur_k + ak * (db_k - cur_k);
-
-                let cur_m = *noise_floor.add(mk);
-                let am = if db_m > cur_m { n_att } else { n_rel };
-                *noise_floor.add(mk) = cur_m + am * (db_m - cur_m);
             }
         }
-
-        // Bin QUARTER_FFT (N/4): X[N/4] = Re(Z[N/4]) - i * Im(Z[N/4])
-        {
+        // Only unpack >= N/4 if sample_rate is very low (< 19.2 kHz)
+        if needed_hi >= quarter {
             let qr = *fft_re.add(quarter);
             let qi = *fft_im.add(quarter);
             let pwr_q = qr * qr + qi * qi;
@@ -532,6 +525,31 @@ fn perform_fft() {
                 let cur_q = *noise_floor.add(quarter);
                 let aq = if db_q > cur_q { n_att } else { n_rel };
                 *noise_floor.add(quarter) = cur_q + aq * (db_q - cur_q);
+            }
+            for mk in (quarter + 1)..=needed_hi {
+                let k = HALF_FFT - mk;
+                let ar = *fft_re.add(k);
+                let ai = *fft_im.add(k);
+                let br = *fft_re.add(mk);
+                let bi = *fft_im.add(mk);
+                let er = 0.5 * (ar + br);
+                let ei = 0.5 * (ai - bi);
+                let or = 0.5 * (ai + bi);
+                let oi = 0.5 * (br - ar);
+                let wr = *cos_tbl.add(k);
+                let wi = *sin_tbl.add(k);
+                let tr = wr * or - wi * oi;
+                let ti = wr * oi + wi * or;
+                let xmr = er - tr;
+                let xmi = ti - ei;
+                let pwr_m = xmr * xmr + xmi * xmi;
+                let db_m = if pwr_m <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_m) + NORM_DB).max(-150.0) };
+                *fft_mag.add(mk) = db_m;
+                if upd_noise {
+                    let cur_m = *noise_floor.add(mk);
+                    let am = if db_m > cur_m { n_att } else { n_rel };
+                    *noise_floor.add(mk) = cur_m + am * (db_m - cur_m);
+                }
             }
         }
     }
@@ -590,15 +608,21 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let min_bin = (24.0 / bin_hz) as usize;
         let max_bin = ((4700.0 / bin_hz) as usize).min(HALF_FFT - 2);
 
-        // 1. Collect top 8 global tonal peaks + top 2 dedicated high-register (>1200 Hz) peaks
-        //    so low-frequency room/hammer rumble can never starve a quiet treble string out of the candidate pool.
-        const TOP_K: usize = 10;
+        // 1. Collect top 8 global tonal peaks + top 2 mid (250..1200 Hz) + top 2 high (>1200 Hz) peaks
+        //    so 1/f^2 brown room rumble (<150 Hz) can never starve midrange or treble strings out of the pool.
+        const TOP_K: usize = 12;
         const GLOBAL_K: usize = 8;
         let mut top_bins = [0usize; TOP_K];
         let mut top_dbs = [-150.0f32; TOP_K];
         let mut top_snrs = [0.0f32; TOP_K];
         let mut top_scores = [-999.0f32; TOP_K];
         let mut top_cnt = 0usize;
+
+        let mut mid_bins = [0usize; 2];
+        let mut mid_dbs = [-150.0f32; 2];
+        let mut mid_snrs = [0.0f32; 2];
+        let mut mid_scores = [-999.0f32; 2];
+        let mut mid_cnt = 0usize;
 
         let mut hi_bins = [0usize; 2];
         let mut hi_dbs = [-150.0f32; 2];
@@ -620,7 +644,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         for k in min_bin..max_bin {
             let db = MEM.fft_mag[k];
             let freq = (k as f32) * bin_hz;
-            let floor_db = if freq > 2000.0 { -92.0 } else if freq >= 1000.0 { -84.0 } else { -72.0 };
+            let floor_db = if freq > 2000.0 { -92.0 } else if freq >= 1000.0 { -84.0 } else if freq >= 250.0 { -82.0 } else { -72.0 };
             if db > floor_db && db >= MEM.fft_mag[k - 1] && db >= MEM.fft_mag[k + 1] {
                 let prom = local_prominence(k);
                 let snr = db - MEM.noise_floor[k];
@@ -630,6 +654,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     min_prom = min_prom.max(12.0 * prom_scale);
                 } else if freq >= 1000.0 && freq <= 2000.0 && db < -72.0 {
                     min_prom = min_prom.max(18.0 * prom_scale);
+                } else if freq >= 250.0 && freq < 1000.0 && db < -72.0 {
+                    min_prom = min_prom.max(14.0 * prom_scale);
                 }
                 if prom >= min_prom && snr >= 8.0 {
                     let treble_boost = if freq > 1800.0 {
@@ -661,7 +687,30 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                             }
                         }
                     }
-                    if freq > 1200.0 {
+                    if freq >= 250.0 && freq <= 1200.0 {
+                        let mut mdup = false;
+                        for j in 0..mid_cnt {
+                            let diff = if k > mid_bins[j] { k - mid_bins[j] } else { mid_bins[j] - k };
+                            if diff <= 4 {
+                                mdup = true;
+                                if score > mid_scores[j] {
+                                    mid_bins[j] = k; mid_dbs[j] = db; mid_snrs[j] = snr; mid_scores[j] = score;
+                                }
+                                break;
+                            }
+                        }
+                        if !mdup {
+                            if mid_cnt < 2 {
+                                mid_bins[mid_cnt] = k; mid_dbs[mid_cnt] = db; mid_snrs[mid_cnt] = snr; mid_scores[mid_cnt] = score;
+                                mid_cnt += 1;
+                            } else {
+                                let min_m = if mid_scores[1] < mid_scores[0] { 1 } else { 0 };
+                                if score > mid_scores[min_m] {
+                                    mid_bins[min_m] = k; mid_dbs[min_m] = db; mid_snrs[min_m] = snr; mid_scores[min_m] = score;
+                                }
+                            }
+                        }
+                    } else if freq > 1200.0 {
                         let mut hdup = false;
                         for j in 0..hi_cnt {
                             let diff = if k > hi_bins[j] { k - hi_bins[j] } else { hi_bins[j] - k };
@@ -689,7 +738,22 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             }
         }
 
-        // Merge preserved high-register peaks into top_bins if not already present
+        // Merge preserved mid-register and high-register peaks into top_bins if not already present
+        for m_idx in 0..mid_cnt {
+            let mk = mid_bins[m_idx];
+            let mut present = false;
+            for j in 0..top_cnt {
+                let diff = if mk > top_bins[j] { mk - top_bins[j] } else { top_bins[j] - mk };
+                if diff <= 4 { present = true; break; }
+            }
+            if !present && top_cnt < TOP_K {
+                top_bins[top_cnt] = mk;
+                top_dbs[top_cnt] = mid_dbs[m_idx];
+                top_snrs[top_cnt] = mid_snrs[m_idx];
+                top_scores[top_cnt] = mid_scores[m_idx];
+                top_cnt += 1;
+            }
+        }
         for h in 0..hi_cnt {
             let hk = hi_bins[h];
             let mut present = false;
@@ -733,28 +797,37 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         if is_ac_hum || is_sub_rumble || is_low_thump {
             // Check whether a low-frequency peak (< 125 Hz) actually has a coherent bass piano harmonic comb
             let mut sub_harm_hits = 0i32;
+            let mut sharp_upper_hits = 0i32;
+            let mut strong_upper_sub = false;
             if is_sub_rumble || is_low_thump {
                 let b_sub = est_piano_b(p0_freq);
-                let max_h = if is_sub_rumble { 6 } else { 5 };
+                let max_h = if is_sub_rumble { 10 } else { 5 };
                 for n_h in 2..=max_h {
                     let nf = n_h as f32;
                     let fh = p0_freq * nf * sqrt_f32(1.0 + b_sub * nf * nf);
                     let cb = (fh / bin_hz) as usize;
-                    let lo = cb.saturating_sub(4).max(min_bin);
-                    let hi = (cb + 4).min(HALF_FFT - 2);
+                    let tol = if is_sub_rumble && n_h >= 4 { 3 } else { 4 };
+                    let lo = cb.saturating_sub(tol).max(min_bin);
+                    let hi = (cb + tol).min(HALF_FFT - 2);
                     for kk in lo..=hi {
-                        if MEM.fft_mag[kk] > top_dbs[best_p] - 18.0 && local_prominence(kk) >= 6.5 {
-                            sub_harm_hits += 1;
+                        let mdb = MEM.fft_mag[kk];
+                        let pr = local_prominence(kk);
+                        if mdb > top_dbs[best_p] - 18.0 && pr >= 6.5 {
+                            if n_h <= 6 { sub_harm_hits += 1; }
+                            if n_h >= 4 && pr >= 9.0 { sharp_upper_hits += 1; }
+                            if n_h >= 3 && mdb > top_dbs[best_p] - 10.0 && pr >= 8.0 { strong_upper_sub = true; }
                             break;
                         }
                     }
                 }
             }
-            let unharmonic_rumble = is_sub_rumble && sub_harm_hits < 2;
+            // Real sub-52 Hz piano strings radiate strong upper partials (n>=3 within 10 dB of f1, plus
+            // >=2 sharp n=4..10 lines), whereas 1/f^2 brown noise & HVAC rumble drop >10 dB by n>=3.
+            let unharmonic_rumble = is_sub_rumble && (sub_harm_hits < 2 || sharp_upper_hits < 2 || !strong_upper_sub);
             let unharmonic_thump = is_low_thump && sub_harm_hits == 0;
             let mut alt_p = best_p;
             let mut alt_score = -999.0f32;
-            let max_drop = if unharmonic_rumble || unharmonic_thump { 52.0 } else if is_ac_hum { 24.0 } else { 14.0 };
+            let max_drop = if unharmonic_rumble || unharmonic_thump { 65.0 } else if is_ac_hum { 58.0 } else { 14.0 };
             for j in 0..top_cnt {
                 if j == best_p { continue; }
                 let fj = (top_bins[j] as f32) * bin_hz;
@@ -762,10 +835,12 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 let prom_j = local_prominence(top_bins[j]);
                 let strong_enough = if is_low_thump {
                     unharmonic_thump && fj > 1200.0 && prom_j >= 14.0
+                } else if is_ac_hum {
+                    prom_j >= if top_dbs[j] < top_dbs[best_p] - 40.0 { 11.0 } else { 7.5 }
                 } else if top_dbs[j] > top_dbs[best_p] - 14.0 {
                     true
                 } else {
-                    unharmonic_rumble && fj > 400.0 && prom_j >= 11.0
+                    unharmonic_rumble && fj > 250.0 && prom_j >= if top_dbs[j] < top_dbs[best_p] - 45.0 { 11.0 } else { 8.0 }
                 };
                 if fj > 135.0 && !is_hum_2x && strong_enough && top_dbs[j] > top_dbs[best_p] - max_drop && top_scores[j] > alt_score {
                     alt_score = top_scores[j];
@@ -863,24 +938,28 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         // Reject low-prominence (<26 dB) sub-52 Hz peaks lacking strong upper piano partials.
         if peak_freq < 52.0 && !is_exact_mains {
             let mut bass_harm = 0i32;
+            let mut sharp_upper = 0i32;
             let mut strong_upper = false;
             let b_sub = est_piano_b(peak_freq);
-            for n_h in 2..=8 {
+            for n_h in 2..=10 {
                 let nf = n_h as f32;
                 let fh = peak_freq * nf * sqrt_f32(1.0 + b_sub * nf * nf);
                 let cb = (fh / bin_hz) as usize;
-                let lo = cb.saturating_sub(4).max(min_bin);
-                let hi = (cb + 4).min(HALF_FFT - 2);
+                let tol = if n_h >= 4 { 3 } else { 4 };
+                let lo = cb.saturating_sub(tol).max(min_bin);
+                let hi = (cb + tol).min(HALF_FFT - 2);
                 for kk in lo..=hi {
                     let mdb = MEM.fft_mag[kk];
-                    if mdb > peak_db - 22.0 && local_prominence(kk) >= 6.0 {
-                        bass_harm += 1;
-                        if mdb > peak_db - 10.0 { strong_upper = true; }
+                    let pr = local_prominence(kk);
+                    if mdb > peak_db - 22.0 && pr >= 6.0 {
+                        if n_h <= 8 { bass_harm += 1; }
+                        if n_h >= 4 && pr >= 9.0 { sharp_upper += 1; }
+                        if n_h >= 3 && mdb > peak_db - 10.0 && pr >= 8.0 { strong_upper = true; }
                         break;
                     }
                 }
             }
-            if (bass_harm < 2 || !strong_upper) && local_prominence(peak_bin) < 26.0 {
+            if (bass_harm < 2 || !strong_upper || sharp_upper < 2) && local_prominence(peak_bin) < 26.0 {
                 MEM.stats[0] = 0.0;
                 MEM.stats[1] = 0.0;
                 MEM.stats[2] = 0.0;
@@ -1043,7 +1122,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     if b_try < 0.0 { continue; }
 
                     let mut explains_peak = false;
-                    for n_p in 1..=24 {
+                    for n_p in 1..=20 {
                         let nf = n_p as f32;
                         let fp = nf * f_et * sqrt_f32(1.0 + b_try * nf * nf);
                         if (fp - peak_freq).abs() <= peak_freq * 0.045 {
@@ -1079,8 +1158,22 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         }
                         let p_prom = local_prominence(bk);
                         let p_snr = bdb - MEM.noise_floor[bk];
-                        let rel_floor = if m <= 48 && peak_freq > 400.0 { peak_db - 24.0 } else { peak_db - 36.0 };
-                        if p_prom >= 4.5 && p_snr >= bass_snr_min && bdb > rel_floor {
+                        let sub_cand_mid = m > 48 && peak_freq > f_et * 1.8 && fn_est < peak_freq * 0.90;
+                        let rel_floor = if sub_cand_mid {
+                            peak_db - 20.0
+                        } else if m <= 48 && peak_freq > 400.0 {
+                            peak_db - 22.0
+                        } else {
+                            peak_db - 36.0
+                        };
+                        let min_p_prom = if sub_cand_mid {
+                            8.0
+                        } else if m <= 48 && peak_freq > 400.0 {
+                            7.5
+                        } else {
+                            4.5
+                        };
+                        if p_prom >= min_p_prom && p_snr >= bass_snr_min && bdb > rel_floor {
                             matched += 1;
                             if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
                             if (n_i == 2 || n_i == 3) && bdb > peak_db - 26.0 && p_prom >= 6.0 { has_low_strong = true; }
@@ -1090,7 +1183,9 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                             let w = if n_i == 1 { 1.25 } else { 1.0 };
                             score += w * (rel_db + 0.45 * p_prom);
                         } else {
-                            if m > 36 && n_i <= 4 {
+                            if m >= 65 && (n_i == 3 || n_i == 4) {
+                                score -= 6.0;
+                            } else if m > 36 && n_i <= 4 {
                                 score -= 24.0;
                             } else if m <= 36 && n_i >= 3 && n_i <= 9 {
                                 score -= 14.0;

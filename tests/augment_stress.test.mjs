@@ -33,7 +33,7 @@ function parseArgs(argv) {
     if (a === '--dir' && argv[i + 1]) opts.dir = path.resolve(argv[++i]);
     else if (a === '--wasm' && argv[i + 1]) opts.wasm = path.resolve(argv[++i]);
     else if (a === '--trials' && argv[i + 1]) opts.trials = Math.max(10, parseInt(argv[++i], 10) || 200);
-    else if (a === '--seed' && argv[i + 1]) opts.seed = (parseInt(argv[++i], 10) >>> 0) || 0xC0FFEE42;
+    else if (a === '--seed' && argv[i + 1]) opts.seed = (Number(argv[++i]) >>> 0) || 0xC0FFEE42;
     else if (a === '--verbose' || a === '-v') opts.verbose = true;
   }
   return opts;

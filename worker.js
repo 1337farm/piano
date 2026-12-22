@@ -108,42 +108,55 @@ function runHealthCheck() {
     Atomics.store(uiI32, 752, canaryOk === 1 ? (CANARY_MAGIC | 0) : 0);
 }
 
-function dspLoop() {
-    if (!running || !wasm) return;
+function copyRingBulk(wasmRingIdx, start, count) {
+    const n = count > RING_SIZE ? RING_SIZE : count;
+    const pos = start & RING_MASK;
+    const first = Math.min(n, RING_SIZE - pos);
+    memF32.set(ringF32.subarray(pos, pos + first), wasmRingIdx + pos);
+    if (n > first) {
+        memF32.set(ringF32.subarray(0, n - first), wasmRingIdx);
+    }
+}
 
-    syncCommandsFromUi();
+async function dspLoop() {
+    const wasmRingIdx = wasm.get_ptr_ring_buf() >>> 2;
+    const statsIdx = wasm.get_ptr_stats() >>> 2;
+    const harmIdx = wasm.get_ptr_harmonics() >>> 2;
 
-    const head = Atomics.load(ringCtrlI32, 0);
-    const delta = (head - lastRingHead) & 0x7FFFFFFF;
-    if (delta >= 256) {
-        const wasmRingIdx = wasm.get_ptr_ring_buf() >>> 2;
-        const start = lastRingHead;
-        for (let i = 0; i < delta && i < RING_SIZE; i++) {
-            const pos = (start + i) & RING_MASK;
-            memF32[wasmRingIdx + pos] = ringF32[pos];
+    while (running && wasm) {
+        syncCommandsFromUi();
+
+        const head = Atomics.load(ringCtrlI32, 0);
+        const delta = (head - lastRingHead) & 0x7FFFFFFF;
+        if (delta >= 256) {
+            copyRingBulk(wasmRingIdx, lastRingHead, delta);
+            lastRingHead = head;
+
+            wasm.process_audio(head & RING_MASK);
+
+            for (let i = 0; i < 12; i++) {
+                if (i === 3 || i === 6 || i === 7) uiI32[i] = memI32[statsIdx + i];
+                else uiF32[i] = memF32[statsIdx + i];
+            }
+
+            uiF32.set(memF32.subarray(harmIdx, harmIdx + 48), 65550);
+
+            frameCounter++;
+            if ((frameCounter & 15) === 0) runHealthCheck();
+
+            // Monotonic DATA_VERSION bump + Edge-Triggered Atomic Doorbell (0 -> 1)
+            Atomics.add(uiI32, 100, 1);
+            if (Atomics.compareExchange(uiI32, 101, 0, 1) === 0) {
+                Atomics.notify(uiI32, 101, 1);
+            }
         }
-        lastRingHead = head;
 
-        wasm.process_audio(head & RING_MASK);
-
-        const statsIdx = wasm.get_ptr_stats() >>> 2;
-        for (let i = 0; i < 12; i++) {
-            if (i === 3 || i === 6 || i === 7) uiI32[i] = memI32[statsIdx + i];
-            else uiF32[i] = memF32[statsIdx + i];
-        }
-
-        const harmIdx = wasm.get_ptr_harmonics() >>> 2;
-        for (let i = 0; i < 48; i++) uiF32[65550 + i] = memF32[harmIdx + i];
-
-        frameCounter++;
-        if ((frameCounter & 15) === 0) runHealthCheck();
-
-        // Monotonic DATA_VERSION bump + Edge-Triggered Atomic Doorbell (0 -> 1)
-        Atomics.add(uiI32, 100, 1);
-        if (Atomics.compareExchange(uiI32, 101, 0, 1) === 0) {
-            Atomics.notify(uiI32, 101, 1);
+        // Event-driven sleep on worklet ring-head Atomics.notify (0% idle CPU, 16ms timeout for UI settings sync)
+        if (typeof Atomics.waitAsync === 'function') {
+            const w = Atomics.waitAsync(ringCtrlI32, 0, head, 16);
+            if (w.async) await w.value;
+        } else {
+            await new Promise((r) => setTimeout(r, 8));
         }
     }
-
-    setTimeout(dspLoop, 8);
 }

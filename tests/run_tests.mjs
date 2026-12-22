@@ -645,6 +645,28 @@ await test('syncMapToWasm preserves U-shaped defaultB, menu sliders wired, Pure 
   assert.ok(appSrc.includes('ENABLING CROSS-ORIGIN ISOLATION'), 'COI first-visit reload guard present');
 });
 
+await test('perf optimizations (event-driven worker, bulk SAB copy, batched strobe, DOM cache) & hex seed parsing', async () => {
+  const workerSrc = await fs.readFile(path.join(ROOT, 'worker.js'), 'utf8');
+  assert.ok(workerSrc.includes('Atomics.waitAsync'), 'worker.js must use event-driven Atomics.waitAsync');
+  assert.ok(workerSrc.includes('ringF32.subarray'), 'worker.js must use bulk TypedArray subarray copy');
+  assert.ok(!workerSrc.includes('setTimeout(dspLoop, 8)'), 'worker.js must not poll at 8ms setTimeout');
+
+  const renderSrc = await fs.readFile(path.join(ROOT, 'render.js'), 'utf8');
+  assert.ok(renderSrc.includes('lastNoteText') && renderSrc.includes('lastCentsText') && renderSrc.includes('lastFreqText'), 'render.js must cache DOM text reads');
+  assert.ok(renderSrc.includes('idleDrawn'), 'render.js must skip redundant idle canvas redraws');
+
+  const augSrc = await fs.readFile(path.join(ROOT, 'tests', 'augment_stress.test.mjs'), 'utf8');
+  assert.ok(augSrc.includes('Number(argv[++i])'), 'augment_stress.test.mjs must parse hex --seed flags via Number()');
+
+  // Verify WASM process_audio stays well below real-time frame budget (< 2.5 ms/frame)
+  const t0 = performance.now();
+  const N = 200;
+  for (let i = 0; i < N; i++) wasm.process_audio((i * 2048) & 65535);
+  const msPerFrame = (performance.now() - t0) / N;
+  assert.ok(msPerFrame < 2.5, `process_audio() too slow: ${msPerFrame.toFixed(3)} ms/frame`);
+  console.log(`         WASM perf: ${msPerFrame.toFixed(3)} ms/frame (${Math.round(1000 / msPerFrame)} fps)`);
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

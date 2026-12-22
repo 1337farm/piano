@@ -12,6 +12,10 @@ import { $, midiToName } from './utils.js';
 
 let strobeCanvas = null;
 let strobeCtx = null;
+let lastNoteText = '';
+let lastCentsText = '';
+let lastFreqText = '';
+let idleDrawn = false;
 
 export function refreshCanvasElements() {
     if (typeof document === 'undefined') return;
@@ -41,14 +45,23 @@ export function updateMaestroUI() {
     const noteEl = $('note');
     const centsEl = $('cents-display');
     const freqEl = $('freq-display');
-    if (noteEl) noteEl.innerText = status > 0 && midi >= 21 ? midiToName(midi) : '--';
-    if (centsEl) {
-        const c = Globals.needleCents;
-        centsEl.innerText = status > 0 ? `${c >= 0 ? '+' : ''}${c.toFixed(1)} c` : '0.0 c';
-    }
-    if (freqEl) freqEl.innerText = status > 0 && pitch > 10 ? `${pitch.toFixed(2)} Hz` : '---.-- Hz';
+    const noteText = status > 0 && midi >= 21 ? midiToName(midi) : '--';
+    if (noteEl && noteText !== lastNoteText) { noteEl.innerText = noteText; lastNoteText = noteText; }
+    const c = Globals.needleCents;
+    const centsText = status > 0 ? `${c >= 0 ? '+' : ''}${c.toFixed(1)} c` : '0.0 c';
+    if (centsEl && centsText !== lastCentsText) { centsEl.innerText = centsText; lastCentsText = centsText; }
+    const freqText = status > 0 && pitch > 10 ? `${pitch.toFixed(2)} Hz` : '---.-- Hz';
+    if (freqEl && freqText !== lastFreqText) { freqEl.innerText = freqText; lastFreqText = freqText; }
 
-    drawStrobe(status, Globals.needleCents, pllRe, pllIm, unisonWidth);
+    if (status === 0 && Math.abs(Globals.needleCents) < 0.01) {
+        if (!idleDrawn) {
+            drawStrobe(status, 0, pllRe, pllIm, 0);
+            idleDrawn = true;
+        }
+    } else {
+        idleDrawn = false;
+        drawStrobe(status, Globals.needleCents, pllRe, pllIm, unisonWidth);
+    }
 }
 
 function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
@@ -77,12 +90,14 @@ function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
         strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.active;
         strobeCtx.lineWidth = 8;
         const arcStep = (Math.PI * 2) / segments;
+        const sr = r - 12;
+        strobeCtx.beginPath();
         for (let i = 0; i < segments; i++) {
             const a0 = angleBase + i * arcStep;
-            strobeCtx.beginPath();
-            strobeCtx.arc(cx, cy, r - 12, a0, a0 + arcStep * 0.45);
-            strobeCtx.stroke();
+            strobeCtx.moveTo(cx + Math.cos(a0) * sr, cy + Math.sin(a0) * sr);
+            strobeCtx.arc(cx, cy, sr, a0, a0 + arcStep * 0.45);
         }
+        strobeCtx.stroke();
     }
 
     // Center deviation needle (-50c .. +50c mapped to -60° .. +60°)
