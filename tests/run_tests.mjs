@@ -552,9 +552,11 @@ await test('init() ring zeroing, sub-52 Hz rumble gate vs A0 pure sine, CFG.prom
   wasm.process_audio(40000);
   assert.equal(memI32[statsIdx + 7], 0, 'unharmonic low-prominence 29.5 Hz room rumble must be rejected');
 
-  // 4. app.js telemetry formats unison_width (UNI:)
+  // 4. app.js telemetry formats unison_width (UNI:) and render.js draws unison spread arc
   const appSrc = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
   assert.ok(appSrc.includes('Globals.uiF32[11]') && appSrc.includes('UNI:'), 'app.js telemetry displays live unison_width');
+  const renderSrc = await fs.readFile(path.join(ROOT, 'render.js'), 'utf8');
+  assert.ok(renderSrc.includes('Globals.uiF32[11]') && renderSrc.includes('unisonWidth >= 1.0'), 'render.js renders live unison spread arc');
 });
 
 // ---------------------------------------------------------------------------

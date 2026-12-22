@@ -23,6 +23,7 @@ export function updateMaestroUI() {
     const status = Globals.uiI32[7] || 0;
     const pllRe = Number.isFinite(Globals.uiF32[8]) ? Globals.uiF32[8] : 1;
     const pllIm = Number.isFinite(Globals.uiF32[9]) ? Globals.uiF32[9] : 0;
+    const unisonWidth = Number.isFinite(Globals.uiF32[11]) ? Globals.uiF32[11] : 0;
 
     // Organic 0.11344 needle easing
     if (status > 0 && pitch > 10) {
@@ -41,10 +42,10 @@ export function updateMaestroUI() {
     }
     if (freqEl) freqEl.innerText = status > 0 && pitch > 10 ? `${pitch.toFixed(2)} Hz` : '---.-- Hz';
 
-    drawStrobe(status, Globals.needleCents, pllRe, pllIm);
+    drawStrobe(status, Globals.needleCents, pllRe, pllIm, unisonWidth);
 }
 
-function drawStrobe(status, cents, pllRe, pllIm) {
+function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
     if (!strobeCtx || !strobeCanvas) return;
     const w = strobeCanvas.width;
     const h = strobeCanvas.height;
@@ -81,6 +82,19 @@ function drawStrobe(status, cents, pllRe, pllIm) {
     // Center deviation needle (-50c .. +50c mapped to -60° .. +60°)
     const clamped = Math.max(-50, Math.min(50, cents));
     const needleAngle = -Math.PI / 2 + (clamped / 50) * (Math.PI / 3);
+
+    // Live unison-beating spread arc (collapses as trichord/bichord unisons align)
+    if (status > 0 && unisonWidth >= 1.0) {
+        const halfSpread = (Math.min(unisonWidth, 25) / 50) * (Math.PI / 3);
+        strobeCtx.save();
+        strobeCtx.globalAlpha = 0.45;
+        strobeCtx.strokeStyle = unisonWidth >= 1.5 ? Globals.cachedColors.pulseGold : Globals.cachedColors.calibratedNotes;
+        strobeCtx.lineWidth = 6;
+        strobeCtx.beginPath();
+        strobeCtx.arc(cx, cy, r - 24, needleAngle - halfSpread, needleAngle + halfSpread);
+        strobeCtx.stroke();
+        strobeCtx.restore();
+    }
     strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.pulseGold;
     strobeCtx.lineWidth = 3;
     strobeCtx.beginPath();

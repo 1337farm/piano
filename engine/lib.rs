@@ -860,6 +860,12 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
 
         // Midrange sub-fundamental check (820..1400 Hz: 1 strong lower partial suffices;
         // 1400..2800 Hz: require >= 3 lower partials in the harmonic comb, e.g. G4's n=1,2,3 beneath a loud n=5!)
+        let sub_tol = if CFG.sub_tol_db > 0.0 {
+            CFG.sub_tol_db.clamp(10.0, 40.0)
+        } else {
+            25.0
+        };
+        let mid_sub_drop = (sub_tol - 3.0).max(8.0);
         let mut mid_sub_present = false;
         if peak_freq >= 820.0 && peak_freq < 1400.0 {
             for div in 2..=4 {
@@ -873,7 +879,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     let lo = cb.saturating_sub(4).max(1);
                     let hi = (cb + 4).min(HALF_FFT - 2);
                     for kk in lo..=hi {
-                        if MEM.fft_mag[kk] > peak_db - 22.0 && local_prominence(kk) >= 6.0 {
+                        if MEM.fft_mag[kk] > peak_db - mid_sub_drop && local_prominence(kk) >= 6.0 {
                             hits += 1;
                             break;
                         }
