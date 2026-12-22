@@ -468,6 +468,51 @@ await test('remediation regressions: server traversal, worker zero params, Haver
   assert.ok(renderSrc.includes('Number.isFinite(Globals.uiF32[8])'), 'pllRe === 0 preserved at 90 deg phase');
 });
 
+await test('unison_width metric (stats[11]) & worker/SAB stretchMultiplier + tension cmd=3 wiring', async () => {
+  // Pure sine at A4 should have near-zero unison width
+  const sr = 44100.0;
+  const memF32 = new Float32Array(wasm.memory.buffer);
+  const ringIdx = wasm.get_ptr_ring_buf() >>> 2;
+  const statsIdx = wasm.get_ptr_stats() >>> 2;
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  for (let i = 0; i < 65536; i++) {
+    memF32[ringIdx + i] = 0.5 * Math.sin(2 * Math.PI * 440.0 * i / sr);
+  }
+  wasm.process_audio(40000);
+  const pureWidth = memF32[statsIdx + 11];
+  assert.ok(Number.isFinite(pureWidth) && pureWidth < 0.5, `pure sine unison_width should be <0.5c, got ${pureWidth}`);
+
+  // Detuned unison trichord (-6c, 0c, +6c) at A4 should widen the spectral peak measurably
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  const fLow = 440.0 * Math.pow(2, -6 / 1200);
+  const fHigh = 440.0 * Math.pow(2, 6 / 1200);
+  for (let i = 0; i < 65536; i++) {
+    memF32[ringIdx + i] =
+      (0.4 * Math.sin(2 * Math.PI * fLow * i / sr) +
+       0.4 * Math.sin(2 * Math.PI * 440.0 * i / sr) +
+       0.4 * Math.sin(2 * Math.PI * fHigh * i / sr)) / 3;
+  }
+  wasm.process_audio(40000);
+  const detunedWidth = memF32[statsIdx + 11];
+  assert.ok(
+    Number.isFinite(detunedWidth) && detunedWidth > pureWidth + 1.0,
+    `detuned unison_width (${detunedWidth}) must exceed pure sine (${pureWidth}) by >1c`
+  );
+
+  // Worker handles both curveCmd === 1 and 3 and applies stretchMultiplier from SAB slot 441
+  const workerSrc = await fs.readFile(path.join(ROOT, 'worker.js'), 'utf8');
+  assert.ok(workerSrc.includes('curveCmd === 1 || curveCmd === 3'), 'worker handles syncTensionToWasm cmd=3');
+  assert.ok(workerSrc.includes('set_stretch_mult(paramOr(441'), 'worker applies stretch_mult from SAB slot 441');
+
+  appMod.AppState.stretchMultiplier = 1.25;
+  syncSettingsToWasm();
+  assert.ok(Math.abs(Globals.uiF32[441] - 1.25) < 1e-5, 'syncSettingsToWasm writes stretchMultiplier to SAB[441]');
+  appMod.AppState.stretchMultiplier = 1.0;
+  syncSettingsToWasm();
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

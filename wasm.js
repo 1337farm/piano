@@ -93,6 +93,7 @@ export function syncSettingsToWasm() {
 
     _uiI32[419] = AppState.pitchRaiseState;
     _uiI32[440] = AppState.isPure12th ? 1 : 0;
+    _uiF32[441] = Number.isFinite(AppState.stretchMultiplier) ? AppState.stretchMultiplier : 1.0;
 
     const cRgb = getRgb(Globals.cachedColors.bg);
     const mRgb = getRgb(Globals.cachedColors.meterBg);

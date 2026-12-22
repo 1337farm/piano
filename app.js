@@ -190,7 +190,7 @@ export function processPassiveLearningAndAdvance() {
     if (status === 2 && rawPitch > 10.0) {
         const tempOffset = Temperaments[AppState.temperamentIdx].offsets[target % 12];
         const basePitch = AppState.referencePitch * Math.pow(2, (target - 69) / 12 + tempOffset / 1200);
-        const stretchCents = (Globals.uiF32[200 + target] || 0) * AppState.stretchMultiplier;
+        const stretchCents = Globals.uiF32[200 + target] || 0;
         const finalTarget = basePitch * Math.pow(2, stretchCents / 1200);
 
         let overpullCents = 0;

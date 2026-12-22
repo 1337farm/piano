@@ -78,13 +78,14 @@ function syncCommandsFromUi() {
         wasm.set_noise_params(paramOr(413, 0.001), paramOr(414, 0.02), paramOr(415, 0.0005), paramOr(416, 0.02), paramOr(417, 0.15));
         wasm.set_env_reset(paramOr(418, 6.0));
         wasm.set_pure12(uiI32[440] || 0);
+        wasm.set_stretch_mult(paramOr(441, 1.0));
         for (let i = 0; i < 12; i++) wasm.set_temperament_offset(i, Number.isFinite(uiF32[110 + i]) ? uiF32[110 + i] : 0);
         wasm.calculate_optimal_curve();
         copyStretchToUi();
     }
 
     const curveCmd = Atomics.exchange(uiI32, 600, 0);
-    if (curveCmd === 1) {
+    if (curveCmd === 1 || curveCmd === 3) {
         for (let m = 21; m <= 108; m++) wasm.set_b_value(m, uiF32[601 + m] || 0.00018);
         wasm.calculate_optimal_curve();
         copyStretchToUi();

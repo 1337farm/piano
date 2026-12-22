@@ -198,10 +198,10 @@ fn sqrt_f32(x: f32) -> f32 {
 #[no_mangle]
 pub extern "C" fn init() {
     unsafe {
-        for i in 0..FFT_SIZE {
+        for i in 0..HALF_FFT {
             let mut x = i as u32;
             let mut r = 0u32;
-            for _ in 0..15 { r = (r << 1) | (x & 1); x >>= 1; }
+            for _ in 0..14 { r = (r << 1) | (x & 1); x >>= 1; }
             MEM.bitrev[i] = r;
         }
         let step = 2.0 * PI / (FFT_SIZE as f32);
@@ -339,25 +339,32 @@ fn perform_fft() {
         let fft_mag = (&raw mut MEM.fft_mag).cast::<f32>();
         let noise_floor = (&raw mut MEM.noise_floor).cast::<f32>();
 
-        for i in 0..FFT_SIZE {
-            let rev = *bitrev.add(i) as usize;
-            *fft_re.add(rev) = scrub_f32(*unroll.add(i) * *hann.add(i));
-            *fft_im.add(rev) = 0.0;
+        // Real-input FFT: pack N=32768 real samples into M=N/2=16384 complex samples
+        // z[k] = x[2k] + i * x[2k+1], cutting FFT butterfly & memory work nearly in half.
+        for k in 0..HALF_FFT {
+            let rev = *bitrev.add(k) as usize;
+            let i2 = k << 1;
+            *fft_re.add(rev) = scrub_f32(*unroll.add(i2) * *hann.add(i2));
+            *fft_im.add(rev) = scrub_f32(*unroll.add(i2 + 1) * *hann.add(i2 + 1));
         }
 
-        // Stage len=2 fast path: twiddle is (1, 0), input imag is 0
+        // Stage len=2 fast path: twiddle is (1, 0)
         let mut i = 0usize;
-        while i < FFT_SIZE {
-            let a = *fft_re.add(i);
-            let b = *fft_re.add(i + 1);
-            *fft_re.add(i) = a + b;
-            *fft_re.add(i + 1) = a - b;
+        while i < HALF_FFT {
+            let ar = *fft_re.add(i);
+            let ai = *fft_im.add(i);
+            let br = *fft_re.add(i + 1);
+            let bi = *fft_im.add(i + 1);
+            *fft_re.add(i) = ar + br;
+            *fft_im.add(i) = ai + bi;
+            *fft_re.add(i + 1) = ar - br;
+            *fft_im.add(i + 1) = ai - bi;
             i += 2;
         }
 
         // Stage len=4 fast path: twiddles are (1, 0) and (0, -1)
         let mut i = 0usize;
-        while i < FFT_SIZE {
+        while i < HALF_FFT {
             let u0r = *fft_re.add(i);
             let u0i = *fft_im.add(i);
             let v0r = *fft_re.add(i + 2);
@@ -381,11 +388,11 @@ fn perform_fft() {
         }
 
         let mut len = 8usize;
-        while len <= FFT_SIZE {
+        while len <= HALF_FFT {
             let half = len >> 1;
             let step = FFT_SIZE / len;
             let mut i = 0usize;
-            while i < FFT_SIZE {
+            while i < HALF_FFT {
                 let mut k = 0usize;
                 for j in 0..half {
                     let wr = *cos_tbl.add(k);
@@ -409,22 +416,79 @@ fn perform_fft() {
             len <<= 1;
         }
 
+        // Unpack N/2 complex DFT Z[k] -> real DFT X[0..HALF_FFT] and convert power to dB
         // Exact power-to-dB identity: 20*log10(sqrt(p)*norm) = 10*log10(p) + 20*log10(norm)
-        // Eliminates 16,384 sqrt_f32 calls (49,152 Newton-Raphson divisions) per frame.
         const NORM_DB: f32 = -84.288398; // 20.0 * log10(2.0 / 32768.0)
         let n_att = CFG.noise_att;
         let n_rel = CFG.noise_rel;
         let upd_noise = n_att > 0.0 || n_rel > 0.0;
-        for i in 0..HALF_FFT {
-            let re = *fft_re.add(i);
-            let im = *fft_im.add(i);
-            let pwr = re * re + im * im;
-            let db = if pwr <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr) + NORM_DB).max(-150.0) };
-            *fft_mag.add(i) = db;
+
+        // Bin 0 (DC): X[0] = Re(Z[0]) + Im(Z[0])
+        {
+            let x0 = *fft_re + *fft_im;
+            let pwr0 = x0 * x0;
+            let db0 = if pwr0 <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr0) + NORM_DB).max(-150.0) };
+            *fft_mag = db0;
             if upd_noise {
-                let cur = *noise_floor.add(i);
-                let alpha = if db > cur { n_att } else { n_rel };
-                *noise_floor.add(i) = cur + alpha * (db - cur);
+                let cur = *noise_floor;
+                let alpha = if db0 > cur { n_att } else { n_rel };
+                *noise_floor = cur + alpha * (db0 - cur);
+            }
+        }
+
+        // Bins 1 .. QUARTER_FFT-1 paired with HALF_FFT - k
+        let quarter = HALF_FFT >> 1;
+        for k in 1..quarter {
+            let mk = HALF_FFT - k;
+            let ar = *fft_re.add(k);
+            let ai = *fft_im.add(k);
+            let br = *fft_re.add(mk);
+            let bi = *fft_im.add(mk);
+
+            let er = 0.5 * (ar + br);
+            let ei = 0.5 * (ai - bi);
+            let or = 0.5 * (ai + bi);
+            let oi = 0.5 * (br - ar);
+
+            let wr = *cos_tbl.add(k);
+            let wi = *sin_tbl.add(k);
+            let tr = wr * or - wi * oi;
+            let ti = wr * oi + wi * or;
+
+            let xkr = er + tr;
+            let xki = ei + ti;
+            let pwr_k = xkr * xkr + xki * xki;
+            let db_k = if pwr_k <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_k) + NORM_DB).max(-150.0) };
+            *fft_mag.add(k) = db_k;
+
+            let xmr = er - tr;
+            let xmi = ti - ei;
+            let pwr_m = xmr * xmr + xmi * xmi;
+            let db_m = if pwr_m <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_m) + NORM_DB).max(-150.0) };
+            *fft_mag.add(mk) = db_m;
+
+            if upd_noise {
+                let cur_k = *noise_floor.add(k);
+                let ak = if db_k > cur_k { n_att } else { n_rel };
+                *noise_floor.add(k) = cur_k + ak * (db_k - cur_k);
+
+                let cur_m = *noise_floor.add(mk);
+                let am = if db_m > cur_m { n_att } else { n_rel };
+                *noise_floor.add(mk) = cur_m + am * (db_m - cur_m);
+            }
+        }
+
+        // Bin QUARTER_FFT (N/4): X[N/4] = Re(Z[N/4]) - i * Im(Z[N/4])
+        {
+            let qr = *fft_re.add(quarter);
+            let qi = *fft_im.add(quarter);
+            let pwr_q = qr * qr + qi * qi;
+            let db_q = if pwr_q <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_q) + NORM_DB).max(-150.0) };
+            *fft_mag.add(quarter) = db_q;
+            if upd_noise {
+                let cur_q = *noise_floor.add(quarter);
+                let aq = if db_q > cur_q { n_att } else { n_rel };
+                *noise_floor.add(quarter) = cur_q + aq * (db_q - cur_q);
             }
         }
     }
@@ -495,11 +559,16 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         for k in min_bin..max_bin {
             let db = MEM.fft_mag[k];
             let freq = (k as f32) * bin_hz;
-            let floor_db = if freq > 2000.0 { -82.0 } else { -72.0 };
+            let floor_db = if freq > 2000.0 { -92.0 } else if freq >= 1000.0 { -84.0 } else { -72.0 };
             if db > floor_db && db >= MEM.fft_mag[k - 1] && db >= MEM.fft_mag[k + 1] {
                 let prom = local_prominence(k);
                 let snr = db - MEM.noise_floor[k];
-                let min_prom = if freq > 2000.0 { 6.5 } else if freq < 90.0 { 8.5 } else { 5.0 };
+                let mut min_prom: f32 = if freq > 2000.0 { 6.5 } else if freq < 90.0 { 8.5 } else { 5.0 };
+                if freq > 2000.0 && db < -82.0 {
+                    min_prom = min_prom.max(12.0);
+                } else if freq >= 1000.0 && freq <= 2000.0 && db < -72.0 {
+                    min_prom = min_prom.max(18.0);
+                }
                 if prom >= min_prom && snr >= 8.0 {
                     let treble_boost = if freq > 1800.0 {
                         (CFG.treble_comp * 64.0 * log2_sym(freq / 1800.0)).min(18.0)
@@ -557,14 +626,39 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let is_ac_hum = (p0_freq > 58.8 && p0_freq < 61.2) || (p0_freq > 48.8 && p0_freq < 51.2);
         let is_sub_rumble = p0_freq < 52.0;
         if is_ac_hum || is_sub_rumble {
+            // Check whether a sub-52 Hz peak actually has a bass piano harmonic series (n=2..5)
+            let mut sub_harm_hits = 0i32;
+            if is_sub_rumble {
+                let b_sub = est_piano_b(p0_freq);
+                for n_h in 2..=5 {
+                    let nf = n_h as f32;
+                    let fh = p0_freq * nf * sqrt_f32(1.0 + b_sub * nf * nf);
+                    let cb = (fh / bin_hz) as usize;
+                    let lo = cb.saturating_sub(4).max(min_bin);
+                    let hi = (cb + 4).min(HALF_FFT - 2);
+                    for kk in lo..=hi {
+                        if MEM.fft_mag[kk] > top_dbs[best_p] - 18.0 && local_prominence(kk) >= 6.5 {
+                            sub_harm_hits += 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            let unharmonic_rumble = is_sub_rumble && sub_harm_hits < 2;
             let mut alt_p = best_p;
             let mut alt_score = -999.0f32;
-            let max_drop = if is_ac_hum { 24.0 } else { 14.0 };
+            let max_drop = if unharmonic_rumble { 46.0 } else if is_ac_hum { 24.0 } else { 14.0 };
             for j in 0..top_cnt {
                 if j == best_p { continue; }
                 let fj = (top_bins[j] as f32) * bin_hz;
                 let is_hum_2x = (fj > 97.5 && fj < 102.5) || (fj > 117.5 && fj < 122.5);
-                if fj > 135.0 && !is_hum_2x && top_dbs[j] > top_dbs[best_p] - max_drop && top_scores[j] > alt_score {
+                let prom_j = local_prominence(top_bins[j]);
+                let strong_enough = if top_dbs[j] > top_dbs[best_p] - 14.0 {
+                    true
+                } else {
+                    unharmonic_rumble && fj > 400.0 && prom_j >= 11.0
+                };
+                if fj > 135.0 && !is_hum_2x && strong_enough && top_dbs[j] > top_dbs[best_p] - max_drop && top_scores[j] > alt_score {
                     alt_score = top_scores[j];
                     alt_p = j;
                 }
@@ -671,7 +765,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             for kk in lo..=hi {
                 if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
             }
-            if bdb > peak_db - 11.0 && local_prominence(bk) >= 7.5 {
+            if bdb > -78.0 && bdb > peak_db - 11.0 && local_prominence(bk) >= 7.5 {
                 f0_refined = refine_peak_bin(bk) * bin_hz;
                 best_b_prior = b_half;
             } else if peak_freq >= 1400.0 && peak_freq <= 1850.0 {
@@ -1033,7 +1127,32 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         MEM.stats[8] = cos_f32(CFG.pll_phase);
         MEM.stats[9] = sin_f32(CFG.pll_phase);
         MEM.stats[10] = target_hz;
-        MEM.stats[11] = 0.0;
+        // Unison / false-beat spectral width (cents) around the primary tonal peak
+        let mut unison_width = 0.0f32;
+        if peak_bin >= 3 && peak_bin + 3 < HALF_FFT && peak_freq > 20.0 {
+            let mut w_sum = 0.0f32;
+            let mut w_var = 0.0f32;
+            let center = peak_freq / bin_hz;
+            for kk in (peak_bin - 3)..=(peak_bin + 3) {
+                let rel_db = MEM.fft_mag[kk] - peak_db;
+                if rel_db > -24.0 {
+                    let w = exp2_f32(rel_db * 0.3321928); // 10^(rel_db / 10)
+                    let d = (kk as f32) - center;
+                    w_sum += w;
+                    w_var += w * d * d;
+                }
+            }
+            if w_sum > 0.0 {
+                let rms_bins = sqrt_f32(w_var / w_sum);
+                // Subtract pure 32768-pt Hann mainlobe baseline (~0.50 bins)
+                let excess_bins = (rms_bins - 0.50).max(0.0);
+                if excess_bins > 0.0 {
+                    let df_hz = excess_bins * bin_hz;
+                    unison_width = (1200.0 * log2_sym(1.0 + df_hz / peak_freq)).min(25.0);
+                }
+            }
+        }
+        MEM.stats[11] = scrub_f32(unison_width);
 
         status as i32
     }
