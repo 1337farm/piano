@@ -924,7 +924,7 @@ fn perform_fft() {
 }
 
 
-#[inline(always)]
+#[inline(never)]
 fn refine_peak_bin(k: usize) -> f32 {
     unsafe {
         if k == 0 || k + 1 >= HALF_FFT { return k as f32; }
@@ -953,7 +953,7 @@ fn refine_peak_bin(k: usize) -> f32 {
 }
 
 
-#[inline(always)]
+#[inline(never)]
 fn local_prominence(k: usize) -> f32 {
     unsafe {
         let db = MEM.fft_mag[k];
@@ -1454,7 +1454,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     let lo = cb.saturating_sub(4).max(1);
                     let hi = (cb + 4).min(HALF_FFT - 2);
                     for kk in lo..=hi {
-                        if MEM.fft_mag[kk] > peak_db - mid_sub_drop && local_prominence(kk) >= 6.0 {
+                        let req_prom = if div >= 3 { 9.0 } else { 6.0 };
+                        if MEM.fft_mag[kk] > peak_db - mid_sub_drop && local_prominence(kk) >= req_prom {
                             hits += 1;
                             break;
                         }
