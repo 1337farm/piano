@@ -92,6 +92,8 @@ struct EngineConfig {
     lock_frames: i32,
     last_midi: i32,
     pll_phase: f32,
+    onset_age: i32,
+    active_len: usize,
     initialized: bool,
 }
 
@@ -117,6 +119,8 @@ static mut CFG: EngineConfig = EngineConfig {
     lock_frames: 0,
     last_midi: -1,
     pll_phase: 0.0,
+    onset_age: 999,
+    active_len: FFT_SIZE,
     initialized: false,
 };
 
@@ -251,6 +255,8 @@ pub extern "C" fn init() {
         CFG.lock_frames = 0;
         CFG.last_midi = -1;
         CFG.pll_phase = 0.0;
+        CFG.onset_age = 999;
+        CFG.active_len = FFT_SIZE;
         CFG.initialized = true;
     }
 }
@@ -367,6 +373,36 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
         for i in 0..FFT_SIZE {
             MEM.unroll[i] = scrub_f32(MEM.ring_buf[(start + i) & mask]);
         }
+
+        // Onset-aware right-aligned Hann windowing: detect new hammer strikes
+        // by comparing newest 2048 samples (~46 ms) against preceding 4096 samples (~93 ms).
+        let mut sq_new = 0.0f32;
+        for i in (FFT_SIZE - 2048)..FFT_SIZE {
+            let s = MEM.unroll[i];
+            sq_new += s * s;
+        }
+        let mut sq_prev = 0.0f32;
+        for i in (FFT_SIZE - 6144)..(FFT_SIZE - 2048) {
+            let s = MEM.unroll[i];
+            sq_prev += s * s;
+        }
+        let mean_sq_new = sq_new * (1.0 / 2048.0);
+        let mean_sq_prev = sq_prev * (1.0 / 4096.0);
+        if CFG.onset_age >= 2 && mean_sq_new > 0.000064 && mean_sq_new > mean_sq_prev * 2.5 {
+            CFG.onset_age = 0;
+        }
+        let active_len = match CFG.onset_age {
+            0 => 12288,
+            1 => 16384,
+            2 => 20480,
+            3 => 24576,
+            4 => 28672,
+            _ => FFT_SIZE,
+        };
+        CFG.active_len = active_len;
+        if CFG.onset_age < 999 {
+            CFG.onset_age += 1;
+        }
     }
 }
 
@@ -384,11 +420,34 @@ fn perform_fft() {
 
         // Real-input FFT: pack N=32768 real samples into M=N/2=16384 complex samples
         // z[k] = x[2k] + i * x[2k+1], cutting FFT butterfly & memory work nearly in half.
-        for k in 0..HALF_FFT {
-            let rev = *bitrev.add(k) as usize;
-            let i2 = k << 1;
-            *fft_re.add(rev) = scrub_f32(*unroll.add(i2) * *hann.add(i2));
-            *fft_im.add(rev) = scrub_f32(*unroll.add(i2 + 1) * *hann.add(i2 + 1));
+        let active_len = CFG.active_len.clamp(8192, FFT_SIZE) & !1;
+        if active_len >= FFT_SIZE {
+            for k in 0..HALF_FFT {
+                let rev = *bitrev.add(k) as usize;
+                let i2 = k << 1;
+                *fft_re.add(rev) = scrub_f32(*unroll.add(i2) * *hann.add(i2));
+                *fft_im.add(rev) = scrub_f32(*unroll.add(i2 + 1) * *hann.add(i2 + 1));
+            }
+        } else {
+            let pad = FFT_SIZE - active_len;
+            let pad_k = pad >> 1;
+            let ratio = (FFT_SIZE as f32) / (active_len as f32);
+            for k in 0..pad_k {
+                let rev = *bitrev.add(k) as usize;
+                *fft_re.add(rev) = 0.0;
+                *fft_im.add(rev) = 0.0;
+            }
+            for k in pad_k..HALF_FFT {
+                let rev = *bitrev.add(k) as usize;
+                let i2 = k << 1;
+                let j0 = i2 - pad;
+                let h0_idx = ((j0 as f32) * ratio) as usize;
+                let h1_idx = (((j0 + 1) as f32) * ratio) as usize;
+                let w0 = *hann.add(h0_idx.min(FFT_SIZE - 1));
+                let w1 = *hann.add(h1_idx.min(FFT_SIZE - 1));
+                *fft_re.add(rev) = scrub_f32(*unroll.add(i2) * w0);
+                *fft_im.add(rev) = scrub_f32(*unroll.add(i2 + 1) * w1);
+            }
         }
 
         // Stage len=2 fast path: twiddle is (1, 0)
@@ -461,7 +520,12 @@ fn perform_fft() {
 
         // Unpack N/2 complex DFT Z[k] -> real DFT X[0..HALF_FFT] and convert power to dB
         // Exact power-to-dB identity: 20*log10(sqrt(p)*norm) = 10*log10(p) + 20*log10(norm)
-        const NORM_DB: f32 = -84.288398; // 20.0 * log10(2.0 / 32768.0)
+        const BASE_NORM_DB: f32 = -84.288398; // 20.0 * log10(2.0 / 32768.0)
+        let norm_db = if active_len >= FFT_SIZE {
+            BASE_NORM_DB
+        } else {
+            BASE_NORM_DB + 6.0205999 * log2_sym((FFT_SIZE as f32) / (active_len as f32))
+        };
         let n_att = CFG.noise_att;
         let n_rel = CFG.noise_rel;
         let upd_noise = n_att > 0.0 || n_rel > 0.0;
@@ -470,7 +534,7 @@ fn perform_fft() {
         {
             let x0 = *fft_re + *fft_im;
             let pwr0 = x0 * x0;
-            let db0 = if pwr0 <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr0) + NORM_DB).max(-150.0) };
+            let db0 = if pwr0 <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr0) + norm_db).max(-150.0) };
             *fft_mag = db0;
             if upd_noise {
                 let cur = *noise_floor;
@@ -505,7 +569,7 @@ fn perform_fft() {
             let xkr = er + tr;
             let xki = ei + ti;
             let pwr_k = xkr * xkr + xki * xki;
-            let db_k = if pwr_k <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_k) + NORM_DB).max(-150.0) };
+            let db_k = if pwr_k <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_k) + norm_db).max(-150.0) };
             *fft_mag.add(k) = db_k;
 
             if upd_noise {
@@ -519,7 +583,7 @@ fn perform_fft() {
             let qr = *fft_re.add(quarter);
             let qi = *fft_im.add(quarter);
             let pwr_q = qr * qr + qi * qi;
-            let db_q = if pwr_q <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_q) + NORM_DB).max(-150.0) };
+            let db_q = if pwr_q <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_q) + norm_db).max(-150.0) };
             *fft_mag.add(quarter) = db_q;
             if upd_noise {
                 let cur_q = *noise_floor.add(quarter);
@@ -543,7 +607,7 @@ fn perform_fft() {
                 let xmr = er - tr;
                 let xmi = ti - ei;
                 let pwr_m = xmr * xmr + xmi * xmi;
-                let db_m = if pwr_m <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_m) + NORM_DB).max(-150.0) };
+                let db_m = if pwr_m <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_m) + norm_db).max(-150.0) };
                 *fft_mag.add(mk) = db_m;
                 if upd_noise {
                     let cur_m = *noise_floor.add(mk);

@@ -167,7 +167,6 @@ body {
 .dropdown-content.show { display: flex; }
 .menu-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 .menu-title { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--text-muted); }
-.menu-close-btn { padding: 3px 8px; font-size: 12px; line-height: 1.2; }
 .menu-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .dropdown-content label { display: flex; flex-direction: column; font-size: 11px; gap: 4px; }
 

@@ -14,7 +14,6 @@
     <header class="top-bar">
         <div class="brand">
             <span class="title">MAESTRO</span>
-            <span id="wasm-build" class="badge"></span>
             <span id="fps-display" class="badge" style="display:none;"></span>
             <button id="menu-btn" class="btn menu-toggle-mobile" aria-label="Open settings menu" onclick="toggleMenu(event)">☰</button>
         </div>
@@ -88,7 +87,7 @@
     <aside id="dropdown-menu" class="dropdown-content" role="dialog" aria-label="Settings menu">
         <div class="menu-head">
             <span class="menu-title">SETTINGS</span>
-            <button class="btn menu-close-btn" aria-label="Close settings menu" onclick="closeMenu(event)">✕</button>
+            <span id="wasm-build" class="badge"></span>
         </div>
         <div class="menu-row">
             <button class="btn" onclick="toggleTheme(event)">THEME</button>
