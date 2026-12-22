@@ -116,12 +116,23 @@ function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
         strobeCtx.stroke();
         strobeCtx.restore();
     }
-    strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.pulseGold;
-    strobeCtx.lineWidth = 3;
+    // Subtle 0c top-center reference notch
+    strobeCtx.strokeStyle = Globals.cachedColors.textMuted || '#8b95a8';
+    strobeCtx.lineWidth = 2;
     strobeCtx.beginPath();
-    strobeCtx.moveTo(cx, cy);
-    strobeCtx.lineTo(cx + Math.cos(needleAngle) * (r - 22), cy + Math.sin(needleAngle) * (r - 22));
+    strobeCtx.moveTo(cx, cy - r - 3);
+    strobeCtx.lineTo(cx, cy - r + 7);
     strobeCtx.stroke();
+
+    // Draw needle strictly in the outer bezel so it never crosses the center note readout
+    strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.pulseGold;
+    strobeCtx.lineWidth = 4;
+    strobeCtx.lineCap = 'round';
+    strobeCtx.beginPath();
+    strobeCtx.moveTo(cx + Math.cos(needleAngle) * (r * 0.60), cy + Math.sin(needleAngle) * (r * 0.60));
+    strobeCtx.lineTo(cx + Math.cos(needleAngle) * (r - 18), cy + Math.sin(needleAngle) * (r - 18));
+    strobeCtx.stroke();
+    strobeCtx.lineCap = 'butt';
 }
 
 export function drawGraph() {

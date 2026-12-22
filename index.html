@@ -16,16 +16,17 @@
             <span class="title">MAESTRO</span>
             <span id="wasm-build" class="badge"></span>
             <span id="fps-display" class="badge" style="display:none;"></span>
+            <button id="menu-btn" class="btn menu-toggle-mobile" aria-label="Open settings menu" onclick="toggleMenu(event)">☰</button>
         </div>
-        <div class="actions">
+        <nav class="actions" aria-label="Primary controls">
             <button id="guided-btn" class="btn" onclick="toggleGuided(event)">GUIDED: OFF</button>
             <button id="temperament-btn" class="btn" onclick="cycleTemperament(event)">TEMP: EQUAL</button>
             <button id="toggle-advanced-btn" class="btn" onclick="toggleAdvanced(event)">ADV</button>
             <button class="btn" onclick="toggleList(event)">88 KEYS</button>
             <button class="btn" onclick="toggleInhGraph(event)">B-CURVE</button>
             <button class="btn" onclick="CRM.toggleLibrary(event)">LIBRARY</button>
-            <button class="btn" onclick="toggleMenu(event)">☰</button>
-        </div>
+            <button id="menu-btn-desktop" class="btn menu-toggle-desktop" aria-label="Open settings menu" onclick="toggleMenu(event)">☰</button>
+        </nav>
     </header>
 
     <div id="telemetry-overlay" style="display:none;"></div>
@@ -77,10 +78,18 @@
                 <div></div><div></div><div></div><div></div><div></div><div></div>
                 <div></div><div></div><div></div><div></div><div></div><div></div>
             </div>
+            <div class="xray-labels" aria-hidden="true">
+                <span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span>
+                <span>7</span><span>8</span><span>9</span><span>10</span><span>11</span><span>12</span>
+            </div>
         </section>
     </main>
 
-    <aside id="dropdown-menu" class="dropdown-content">
+    <aside id="dropdown-menu" class="dropdown-content" role="dialog" aria-label="Settings menu">
+        <div class="menu-head">
+            <span class="menu-title">SETTINGS</span>
+            <button class="btn menu-close-btn" aria-label="Close settings menu" onclick="closeMenu(event)">✕</button>
+        </div>
         <div class="menu-row">
             <button class="btn" onclick="toggleTheme(event)">THEME</button>
             <button id="color-btn" class="btn" onclick="cycleColorTheme(event)">COLOR: PURP</button>

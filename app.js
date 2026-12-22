@@ -156,16 +156,31 @@ export function processPassiveLearningAndAdvance() {
     const xrayCont = $('xray-container');
     const xrayStatus = $('xray-status');
     if (xrayCont && AppState.isAdvancedOpen) {
+        let maxDb = -150;
         let maxSnr = 0;
+        const dbs = new Array(12);
+        const snrs = new Array(12);
         for (let i = 0; i < 12; i++) {
+            const hDb = Globals.uiF32[65550 + i * 4 + 1];
             const hSnr = Globals.uiF32[65550 + i * 4 + 2] || 0;
-            const bar = xrayCont.children[i];
-            if (bar) {
-                const h = Math.min(100, Math.max(0, hSnr * 2.5));
-                bar.style.height = `${h}%`;
-                bar.style.background = hSnr > 5 ? 'var(--spec-live)' : '#444';
-            }
+            dbs[i] = Number.isFinite(hDb) ? hDb : -150;
+            snrs[i] = hSnr;
+            if (dbs[i] > maxDb) maxDb = dbs[i];
             if (hSnr > maxSnr) maxSnr = hSnr;
+        }
+        const activeSignal = status > 0 && maxDb > -110;
+        for (let i = 0; i < 12; i++) {
+            const bar = xrayCont.children[i];
+            if (!bar) continue;
+            if (!activeSignal || dbs[i] <= -120) {
+                bar.style.height = '4%';
+                bar.style.background = '#333';
+            } else {
+                const relDb = dbs[i] - maxDb; // 0 dB for strongest partial, negative for weaker
+                const pct = Math.min(100, Math.max(4, ((relDb + 48) / 48) * 100));
+                bar.style.height = `${pct.toFixed(1)}%`;
+                bar.style.background = relDb > -18 ? 'var(--spec-live)' : (relDb > -34 ? 'var(--frozen)' : '#475569');
+            }
         }
         if (xrayStatus) {
             if (status === 1) {
@@ -519,6 +534,7 @@ export function closeAllOverlays(except) {
     if (menu) menu.classList.remove('show');
 }
 
+export function closeMenu(e) { if (e) sp(e); const m = $('dropdown-menu'); if (m) m.classList.remove('show'); }
 export function toggleMenu(e) { sp(e); const m = $('dropdown-menu'); if (m) m.classList.toggle('show'); }
 export function toggleInhGraph(e) { sp(e); const o = $('inh-overlay'); if (!o) return; if (o.classList.contains('visible')) o.classList.remove('visible'); else { closeAllOverlays('inh-overlay'); o.classList.add('visible'); drawInhGraph(); } }
 export function toggleList(e) { sp(e); const o = $('list-overlay'); if (!o) return; if (o.classList.contains('visible')) o.classList.remove('visible'); else { closeAllOverlays('list-overlay'); o.classList.add('visible'); updateChecklistUI(); } }
@@ -642,7 +658,7 @@ export const __TEST_API__ = {
     setGuidedNoteFromList,
     get syncChannel() { return syncChannel; },
     toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided, clearAll, resetDefaults,
-    toggleFps, togglePure12, bindControlListeners, toggleAdvanced, toggleMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
+    toggleFps, togglePure12, bindControlListeners, toggleAdvanced, toggleMenu, closeMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
     toggleAutoAdvance, cycleSamplingTier, processPassiveLearningAndAdvance, syncMapToWasm, cycleStrobeGear, cycleTemperament,
     get isWorkerReady() { return Globals.isWorkerReady; }, set isWorkerReady(v) { Globals.isWorkerReady = v; },
     get uiI32() { return Globals.uiI32; }, set uiI32(v) { Globals.uiI32 = v; },
@@ -678,7 +694,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     Object.assign(window, {
         toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided,
         clearAll, quickSave, resetDefaults, toggleFps, togglePure12, toggleAdvanced, toggleMenu,
-        closeOverlay, closeAllOverlays, toggleInhGraph, toggleList, toggleAutoAdvance,
+        closeMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList, toggleAutoAdvance,
         cycleSamplingTier, cycleStrobeGear, cycleTemperament, setGuidedNoteFromList
     });
 
@@ -714,6 +730,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if (tp) tp.style.display = 'none';
             await startSystem(processPassiveLearningAndAdvance);
         };
+        window.addEventListener('click', (e) => {
+            const target = e && e.target;
+            const menu = $('dropdown-menu');
+            if (menu && menu.classList.contains('show')) {
+                const insideMenu = target && target.closest && target.closest('#dropdown-menu, #menu-btn, #menu-btn-desktop');
+                if (!insideMenu) menu.classList.remove('show');
+            }
+            if (target && target.classList && target.classList.contains('overlay') && target.classList.contains('visible')) {
+                target.classList.remove('visible');
+            }
+        });
+        window.addEventListener('keydown', (e) => {
+            if (e && e.key === 'Escape') closeAllOverlays();
+        });
         window.addEventListener('click', startHandler);
     }
 }

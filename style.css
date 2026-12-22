@@ -46,17 +46,40 @@ body {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 10px 16px;
+    padding: 8px 12px;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
 }
 
-.brand { display: flex; align-items: center; gap: 10px; }
+.brand { display: flex; align-items: center; gap: 10px; width: 100%; }
 .title { font-weight: 700; letter-spacing: 0.12em; color: var(--active); }
 .badge { font-size: 11px; color: var(--text-muted); }
-.actions, .control-row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+.menu-toggle-mobile { margin-left: auto; }
+.menu-toggle-desktop { display: none; }
+.actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 1px;
+}
+.actions::-webkit-scrollbar { display: none; }
+.actions .btn { flex: 0 0 auto; white-space: nowrap; padding: 6px 9px; font-size: 10.5px; }
+.control-row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; }
+
+@media (min-width: 820px) {
+    .top-bar { flex-direction: row; align-items: center; padding: 10px 16px; }
+    .brand { width: auto; }
+    .menu-toggle-mobile { display: none; }
+    .menu-toggle-desktop { display: inline-flex; }
+    .actions { overflow-x: visible; justify-content: flex-end; }
+    .actions .btn { padding: 6px 10px; font-size: 11px; }
+}
 
 .btn {
     background: var(--surface);
@@ -98,10 +121,10 @@ body {
     align-items: center;
     justify-content: center;
 }
-.confidence-ring, #strobe-canvas { position: absolute; inset: 0; margin: auto; }
+.confidence-ring, #strobe-canvas { position: absolute; inset: 0; margin: auto; z-index: 1; }
 .ring-bg { fill: none; stroke: var(--border); stroke-width: 6; }
 .ring-fill { fill: none; stroke: var(--pulse-gold); stroke-width: 6; transform: rotate(-90deg); transform-origin: center; transition: stroke-dashoffset 0.1s linear; }
-.readout { position: relative; text-align: center; pointer-events: none; }
+.readout { position: relative; z-index: 2; text-align: center; pointer-events: none; }
 .note { font-size: 56px; font-weight: 700; line-height: 1; }
 .cents { font-size: 20px; margin-top: 6px; color: var(--pulse-gold); }
 .freq { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
@@ -119,25 +142,33 @@ body {
     flex-direction: column;
     gap: 8px;
 }
-.xray-header { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-muted); }
-.xray-bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; height: 80px; align-items: end; }
-.xray-bars > div { background: #333; height: 4%; border-radius: 2px 2px 0 0; }
+.xray-header { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted); }
+.xray-bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; height: 84px; align-items: end; }
+.xray-bars > div { background: #333; height: 4%; min-height: 3px; border-radius: 2px 2px 0 0; transition: height 0.08s linear, background-color 0.12s ease; }
+.xray-labels { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; font-size: 9px; color: var(--text-muted); text-align: center; }
 
 .dropdown-content {
     display: none;
     position: fixed;
-    top: 54px;
-    right: 16px;
-    width: 280px;
+    top: 52px;
+    right: 12px;
+    width: min(300px, calc(100vw - 24px));
+    max-height: calc(100vh - 76px);
+    overflow-y: auto;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 8px;
     padding: 12px;
     flex-direction: column;
     gap: 10px;
-    z-index: 200;
+    z-index: 250;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
 }
 .dropdown-content.show { display: flex; }
+.menu-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.menu-title { font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--text-muted); }
+.menu-close-btn { padding: 3px 8px; font-size: 12px; line-height: 1.2; }
+.menu-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .dropdown-content label { display: flex; flex-direction: column; font-size: 11px; gap: 4px; }
 
 .overlay {
