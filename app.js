@@ -196,10 +196,11 @@ export function processPassiveLearningAndAdvance() {
     }
 
     if (status === 2 && rawPitch > 10.0) {
-        const tempOffset = Temperaments[AppState.temperamentIdx].offsets[target % 12];
-        const basePitch = AppState.referencePitch * Math.pow(2, (target - 69) / 12 + tempOffset / 1200);
+        // Globals.uiF32[200 + target] (WASM MEM.stretch[target]) already includes the active
+        // temperament offset; compute directly from ET so temperament is never double-counted.
+        const etPitch = AppState.referencePitch * Math.pow(2, (target - 69) / 12);
         const stretchCents = Globals.uiF32[200 + target] || 0;
-        const finalTarget = basePitch * Math.pow(2, stretchCents / 1200);
+        const finalTarget = etPitch * Math.pow(2, stretchCents / 1200);
 
         let overpullCents = 0;
         if (!AppState.currentTuning) AppState.currentTuning = {};

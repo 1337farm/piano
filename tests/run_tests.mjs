@@ -565,6 +565,58 @@ await test('init() ring zeroing, sub-52 Hz rumble gate vs A0 pure sine, CFG.prom
   assert.ok(renderSrc.includes('Globals.uiF32[11]') && renderSrc.includes('unisonWidth >= 1.0'), 'render.js renders live unison spread arc');
 });
 
+await test('cumulative Railsback curve physics, doorbell vs tickMain race immunity, and single-temperament math', async () => {
+  const stretch = new Float32Array(mem.buffer, wasm.get_ptr_stretch(), 128);
+  wasm.init();
+  wasm.set_pure12(0);
+  wasm.set_stretch_mult(1.0);
+  wasm.calculate_optimal_curve();
+
+  assert.ok(Math.abs(stretch[69]) < 1e-4, `A4 anchor must be 0.0c, got ${stretch[69]}`);
+  assert.ok(stretch[21] < -5.0 && stretch[21] > -45.0, `A0 bass stretch expected in (-45, -5)c, got ${stretch[21].toFixed(2)}c`);
+  assert.ok(stretch[108] > 8.0 && stretch[108] < 50.0, `C8 treble stretch expected in (8, 50)c, got ${stretch[108].toFixed(2)}c`);
+  for (let m = 22; m <= 108; m++) {
+    assert.ok(stretch[m] >= stretch[m - 1] - 0.05, `Railsback curve must be monotonically non-decreasing at m=${m}`);
+  }
+
+  // stretch_mult = 0 yields pure Equal Temperament (0.0c everywhere)
+  wasm.set_stretch_mult(0.0);
+  wasm.calculate_optimal_curve();
+  assert.ok(Math.abs(stretch[21]) < 1e-4 && Math.abs(stretch[108]) < 1e-4, 'stretch_mult=0 must yield 0c');
+  wasm.set_stretch_mult(1.0);
+
+  // Doorbell must NOT drop onDataVersion even when tickMain() runs first and consumes Globals.lastUiFrame
+  const { tickMain } = await import(path.join(ROOT, 'audio.js'));
+  const sab = new SharedArrayBuffer(512 * 1024);
+  Globals.uiSab = sab;
+  Globals.uiF32 = new Float32Array(sab);
+  Globals.uiI32 = new Int32Array(sab);
+  Globals.lastUiFrame = 0;
+
+  let doorbellVer = -1;
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Doorbell dropped frame after tickMain')), 1500);
+    const stop = startDoorbellListener((ver) => {
+      doorbellVer = ver;
+      clearTimeout(timer);
+      stop();
+      resolve();
+    });
+    setTimeout(() => {
+      Atomics.add(Globals.uiI32, 100, 1);
+      // Simulate 60 Hz rAF tickMain running BEFORE doorbell microtask wakes
+      tickMain(performance.now());
+      Atomics.store(Globals.uiI32, 101, 1);
+      Atomics.notify(Globals.uiI32, 101, 1);
+    }, 15);
+  });
+  assert.equal(doorbellVer, 1, 'doorbell must still deliver version 1 even after tickMain ran first');
+
+  // app.js Guided Mode must not double-apply temperament offset on top of Globals.uiF32[200 + target]
+  const appSrc = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
+  assert.ok(!appSrc.includes('tempOffset / 1200'), 'app.js must not double-apply temperament offset');
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

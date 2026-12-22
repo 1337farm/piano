@@ -15,6 +15,9 @@ import { refreshCanvasElements, updateMaestroUI, drawGraph } from './render.js';
 export function startDoorbellListener(onDataVersion) {
     if (!Globals.uiI32) return () => {};
     let active = true;
+    // Independent version cursor so 60 Hz rAF tickMain can never steal a frame
+    // and suppress onDataVersion (telemetry, calibration, pitch-raise, auto-advance).
+    let lastDoorbellVer = Atomics.load(Globals.uiI32, 100);
 
     const listen = async () => {
         while (active && Globals.uiI32) {
@@ -30,9 +33,12 @@ export function startDoorbellListener(onDataVersion) {
             Atomics.store(Globals.uiI32, 101, 0);
 
             const ver = Atomics.load(Globals.uiI32, 100);
-            if (ver !== Globals.lastUiFrame) {
-                Globals.lastUiFrame = ver;
-                Globals.workerFramesCompleted++;
+            if (ver !== lastDoorbellVer) {
+                lastDoorbellVer = ver;
+                if (ver !== Globals.lastUiFrame) {
+                    Globals.lastUiFrame = ver;
+                    Globals.workerFramesCompleted++;
+                }
                 Globals.workerWatchdogTime = performance.now();
                 if (typeof onDataVersion === 'function') onDataVersion(ver);
             }

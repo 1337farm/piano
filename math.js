@@ -66,7 +66,8 @@ export const AcousticMath = {
 export const InharmonicityMath = {
     defaultB(midi) {
         const clamped = Math.max(21, Math.min(108, midi));
-        return 0.00018 * Math.pow(2, (clamped - 69) * 0.085);
+        if (clamped < 42) return 0.00008 * Math.pow(2, (42 - clamped) * 0.105);
+        return 0.00008 * Math.pow(2, (clamped - 42) * 0.095);
     },
 
     calculateStretchProfile(calibratedNotes = {}, isPure12th = false, stretchMultiplier = 1.0) {
