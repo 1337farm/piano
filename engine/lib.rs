@@ -997,7 +997,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 let is_hum_2x = (fj > 97.5 && fj < 102.5) || (fj > 117.5 && fj < 122.5);
                 let prom_j = local_prominence(top_bins[j]);
                 let strong_enough = if is_low_thump {
-                    unharmonic_thump && fj > 1200.0 && prom_j >= 14.0
+                    unharmonic_thump && fj > 250.0 && prom_j >= 14.0
                 } else if is_ac_hum {
                     prom_j >= if top_dbs[j] < top_dbs[best_p] - 40.0 { 11.0 } else { 7.5 }
                 } else if top_dbs[j] > top_dbs[best_p] - 14.0 {

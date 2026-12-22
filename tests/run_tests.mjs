@@ -860,6 +860,48 @@ await test('Grandke exact Hann precision, set_locked_midi, set_hop_samples, bass
   assert.ok(secOp > 0 && secOp < localOp * 0.6, `sectional overpull (${secOp.toFixed(2)}c) should be much smaller than local (${localOp.toFixed(2)}c) when neighbors are in tune`);
 });
 
+await test('aural interval check beat-rate physics & guided target-lock SAB sync', () => {
+  // 1. AcousticMath.getIntervalCheck covers bass (4:2), temperament (5:4), treble (2:1), and top octave
+  const stretch = new Float32Array(128);
+  const bMap = new Float32Array(128);
+  for (let m = 21; m <= 108; m++) bMap[m] = InharmonicityMath.defaultB(m);
+
+  const bassChk = AcousticMath.getIntervalCheck(36, 440, stretch, bMap);
+  assert.equal(bassChk.type, '8ve 4:2');
+  assert.equal(bassChk.otherMidi, 48);
+  assert.ok(Number.isFinite(bassChk.beatsHz) && bassChk.beatsHz >= 0 && bassChk.beatsHz < 20);
+
+  const m3Low = AcousticMath.getIntervalCheck(53, 440, stretch, bMap); // F3-A3
+  const m3High = AcousticMath.getIntervalCheck(60, 440, stretch, bMap); // C4-E4
+  assert.equal(m3Low.type, 'M3 5:4');
+  assert.equal(m3High.type, 'M3 5:4');
+  assert.ok(m3High.beatsHz > m3Low.beatsHz, `expected rising major-third beat rate: F3=${m3Low.beatsHz.toFixed(2)} Hz, C4=${m3High.beatsHz.toFixed(2)} Hz`);
+
+  const topChk = AcousticMath.getIntervalCheck(108, 440, stretch, bMap);
+  assert.equal(topChk.type, '8ve 2:1');
+  assert.equal(topChk.otherMidi, 96);
+  assert.ok(Number.isFinite(topChk.beatsHz));
+
+  // 2. shiftGuided / toggleGuided sync locked_midi into uiI32[442]
+  const origReady = appMod.__TEST_API__.isWorkerReady;
+  const origI32 = appMod.__TEST_API__.uiI32;
+  const origF32 = appMod.__TEST_API__.uiF32;
+  const sab = new SharedArrayBuffer(4096);
+  appMod.__TEST_API__.uiI32 = new Int32Array(sab);
+  appMod.__TEST_API__.uiF32 = new Float32Array(sab);
+  appMod.__TEST_API__.isWorkerReady = true;
+  try {
+    appMod.__TEST_API__.setGuidedNoteFromList(64);
+    assert.equal(appMod.__TEST_API__.uiI32[442], 64, 'expected uiI32[442] locked_midi to sync to 64');
+    appMod.__TEST_API__.shiftGuided(1);
+    assert.equal(appMod.__TEST_API__.uiI32[442], 65, 'expected uiI32[442] locked_midi to advance to 65');
+  } finally {
+    appMod.__TEST_API__.isWorkerReady = origReady;
+    appMod.__TEST_API__.uiI32 = origI32;
+    appMod.__TEST_API__.uiF32 = origF32;
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

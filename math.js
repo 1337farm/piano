@@ -85,6 +85,38 @@ export const AcousticMath = {
             }
         }
         return warnings;
+    },
+
+    // Computes expected aural verification beat rate (Hz) for the traditional check
+    // interval of `midi` using the active stretched-ET curve and B(m) profile.
+    getIntervalCheck(midi, refPitch = 440, stretchArr = null, bArr = null) {
+        if (midi < 21 || midi > 108) return null;
+        const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+        const label = (m) => `${names[m % 12]}${Math.floor(m / 12) - 1}`;
+        const partial = (m, n) => {
+            const st = stretchArr ? (stretchArr[m] || 0) : 0;
+            const b = (bArr && bArr[m] > 0) ? bArr[m] : InharmonicityMath.defaultB(m);
+            const f0 = refPitch * Math.pow(2, (m - 69) / 12) * Math.pow(2, st / 1200);
+            return f0 * n * Math.sqrt(1 + b * n * n);
+        };
+        if (midi <= 48) {
+            const other = midi + 12;
+            const beats = Math.abs(partial(midi, 4) - partial(other, 2));
+            return { type: '8ve 4:2', otherMidi: other, otherName: label(other), beatsHz: beats };
+        }
+        if (midi <= 64) {
+            const other = midi + 4;
+            const beats = Math.abs(partial(midi, 5) - partial(other, 4));
+            return { type: 'M3 5:4', otherMidi: other, otherName: label(other), beatsHz: beats };
+        }
+        if (midi <= 96) {
+            const other = midi + 12;
+            const beats = Math.abs(partial(midi, 2) - partial(other, 1));
+            return { type: '8ve 2:1', otherMidi: other, otherName: label(other), beatsHz: beats };
+        }
+        const other = midi - 12;
+        const beats = Math.abs(partial(other, 2) - partial(midi, 1));
+        return { type: '8ve 2:1', otherMidi: other, otherName: label(other), beatsHz: beats };
     }
 };
 

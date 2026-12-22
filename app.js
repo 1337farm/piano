@@ -30,7 +30,7 @@ let autoAdvanceFrames = 0;
 
 const TIER_SEQUENCES = [
     [],
-    [24, 36, 48, 60, 72, 84, 96, 108],
+    [21, 28, 36, 40, 44, 48, 57, 69, 81, 93],
     [24, 29, 36, 41, 48, 53, 60, 65, 72, 77, 84, 89, 96, 101, 108],
     Array.from({ length: 88 }, (_, i) => i + 21)
 ];
@@ -94,7 +94,7 @@ export function cycleSamplingTier(e) {
     AppState.samplingTier = (AppState.samplingTier + 1) % 4;
     const b = $('sampling-tier-btn');
     if (b) {
-        const labels = ['MAP: OFF', 'MAP: C-ANCHORS', 'MAP: STRUCTURAL', 'MAP: HD (88)'];
+        const labels = ['MAP: OFF', 'MAP: QUICK-10', 'MAP: STRUCTURAL', 'MAP: HD (88)'];
         b.innerText = labels[AppState.samplingTier];
         b.classList.toggle('active-adv', AppState.samplingTier > 0);
     }
@@ -245,7 +245,14 @@ export function processPassiveLearningAndAdvance() {
                 targetDisp.style.color = 'var(--frozen)';
             }
         } else if (targetDisp) {
-            targetDisp.innerText = '';
+            const stretchSlice = Globals.uiF32 ? Globals.uiF32.subarray(200, 328) : null;
+            const chk = AcousticMath.getIntervalCheck(target, AppState.referencePitch, stretchSlice, AppState.fullTensionMap);
+            if (chk) {
+                targetDisp.innerText = `CHK ${chk.type} ${chk.otherName}: ${chk.beatsHz.toFixed(1)} Hz`;
+                targetDisp.style.color = 'var(--frozen)';
+            } else {
+                targetDisp.innerText = '';
+            }
         }
 
         const compensatedTarget = finalTarget * Math.pow(2, overpullCents / 1200);
@@ -623,6 +630,7 @@ export function toggleGuided(e) {
     if ($('guided-btn')) { $('guided-btn').classList.toggle('active-frozen', AppState.isGuidedMode); $('guided-btn').innerText = AppState.isGuidedMode ? 'GUIDED: ON' : 'GUIDED: OFF'; }
     if ($('guided-controls')) $('guided-controls').style.display = AppState.isGuidedMode ? 'flex' : 'none';
     if (AppState.isGuidedMode) updateGuidedUI();
+    syncSettingsToWasm();
     saveSettings();
 }
 
@@ -635,6 +643,7 @@ export function shiftGuided(dir) {
     }
     AppState.guidedTarget = Math.max(21, Math.min(108, target));
     updateGuidedUI();
+    syncSettingsToWasm();
     saveSettings();
     Globals.forceGraphRedraw = true;
 }
