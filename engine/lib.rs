@@ -1203,6 +1203,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     let mut even_e = 0.0f32;
                     let mut has_f1 = false;
                     let mut has_low_strong = false;
+                    let mut has_bass_low = false;
                     let mut odd_low = 0i32;
 
                     for n_i in 1..=max_n {
@@ -1223,10 +1224,13 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         let p_prom = local_prominence(bk);
                         let p_snr = bdb - MEM.noise_floor[bk];
                         let sub_cand_mid = m > 48 && peak_freq > f_et * 1.8 && fn_est < peak_freq * 0.90;
+                        let sub_cand_bass = m <= 36 && peak_freq > 200.0;
                         let rel_floor = if sub_cand_mid {
                             peak_db - 20.0
                         } else if m <= 48 && peak_freq > 400.0 {
                             peak_db - 22.0
+                        } else if sub_cand_bass {
+                            peak_db - 26.0
                         } else {
                             peak_db - 36.0
                         };
@@ -1234,6 +1238,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                             8.0
                         } else if m <= 48 && peak_freq > 400.0 {
                             7.5
+                        } else if sub_cand_bass {
+                            6.0
                         } else {
                             4.5
                         };
@@ -1241,6 +1247,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                             matched += 1;
                             if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
                             if (n_i == 2 || n_i == 3) && bdb > peak_db - 26.0 && p_prom >= 6.0 { has_low_strong = true; }
+                            if n_i <= 4 && bdb > peak_db - 22.0 && p_prom >= 5.5 { has_bass_low = true; }
                             if n_i == 3 || n_i == 5 || n_i == 7 { odd_low += 1; }
                             let rel_db = (bdb - (peak_db - 38.0)).max(0.0);
                             if (n_i & 1) == 1 { odd_e += rel_db; } else { even_e += rel_db; }
@@ -1261,8 +1268,10 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
 
                     if m <= 36 {
                         let min_m = if peak_freq > 400.0 { 9 } else if peak_freq > 200.0 { 7 } else { 4 };
-                        let min_odd = if peak_freq > 400.0 { 2 } else { 1 };
-                        if matched < min_m || odd_low < min_odd || odd_e < 0.25 * even_e { continue; }
+                        let min_odd = if peak_freq > 200.0 { 2 } else { 1 };
+                        let min_odd_ratio = if peak_freq > f_et * 1.8 { 0.55 } else { 0.25 };
+                        if matched < min_m || odd_low < min_odd || odd_e < min_odd_ratio * even_e { continue; }
+                        if peak_freq > f_et * 1.8 && !has_f1 && !has_bass_low { continue; }
                     } else {
                         if !has_f1 && (matched < 4 || !has_low_strong) { continue; }
                         if !has_f1 && odd_e < 0.55 * even_e { continue; }

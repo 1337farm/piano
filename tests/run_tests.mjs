@@ -737,6 +737,75 @@ await test('onset-aware right-aligned Hann windowing & settings UI WASM badge pl
   assert.ok(!cssSrc.includes('.menu-close-btn'), 'redundant .menu-close-btn rule must be removed from style.css');
 });
 
+await test('sub-bass m<=36 guard blocks overlapping midrange ghost locks while preserving real A0-C2', () => {
+  const sr = 44100.0;
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  const ring = new Float32Array(wasm.memory.buffer, wasm.get_ptr_ring_buf(), 65536);
+  const statsF32 = new Float32Array(wasm.memory.buffer, wasm.get_ptr_stats(), 12);
+  const statsI32 = new Int32Array(wasm.memory.buffer, wasm.get_ptr_stats(), 12);
+
+  // 1. Overlapping midrange decay: sustained G4 (392.00 Hz, MIDI 67) with lingering
+  //    F#4 (369.99 Hz) and stray tenor/mid partials that can align with a phantom
+  //    sub-bass (m <= 36) comb if odd/even ratio and low-partial guards are lax.
+  const fG4 = 391.995436;
+  const fFs4 = 369.994423;
+  const fD3 = 146.832384;
+  let head = 0;
+  for (let frame = 0; frame < 18; frame++) {
+    for (let j = 0; j < 2048; j++) {
+      const t = (frame * 2048 + j) / sr;
+      // Strong G4 + 2nd/3rd harmonics + weaker decaying F#4 & D3 bleed
+      const s =
+        0.30 * Math.sin(2 * Math.PI * fG4 * t) +
+        0.22 * Math.sin(2 * Math.PI * 2 * fG4 * t) +
+        0.10 * Math.sin(2 * Math.PI * 3 * fG4 * t) +
+        0.04 * Math.sin(2 * Math.PI * fFs4 * t) +
+        0.03 * Math.sin(2 * Math.PI * 2 * fFs4 * t) +
+        0.025 * Math.sin(2 * Math.PI * 3 * fD3 * t) +
+        0.02 * Math.sin(2 * Math.PI * 5 * fD3 * t);
+      ring[head & 65535] = s;
+      head++;
+    }
+    const st = wasm.process_audio(head & 65535);
+    if (frame >= 8 && st >= 1) {
+      assert.ok(
+        statsI32[3] > 36,
+        `overlapping midrange G4 must not hallucinate sub-bass (m<=36), got MIDI ${statsI32[3]} (${statsF32[0].toFixed(2)} Hz)`
+      );
+    }
+  }
+  assert.equal(statsI32[3], 67, `expected lock on G4 (67), got MIDI ${statsI32[3]} (${statsF32[0].toFixed(2)} Hz)`);
+
+  // 2. Real sub-bass notes (A0, E1, C2) with realistic soundboard-attenuated f1 and
+  //    strong upper partials (n=2..10, inharmonicity B) must still lock accurately.
+  const bassCases = [
+    { midi: 21, f0: 27.5, b: 0.00034 },
+    { midi: 28, f0: 41.203445, b: 0.00018 },
+    { midi: 36, f0: 65.406391, b: 0.00011 },
+  ];
+  for (const tc of bassCases) {
+    wasm.init();
+    wasm.set_sample_rate(sr);
+    head = 0;
+    for (let frame = 0; frame < 18; frame++) {
+      for (let j = 0; j < 2048; j++) {
+        const t = (frame * 2048 + j) / sr;
+        let s = 0;
+        for (let n = 1; n <= 10; n++) {
+          const fn = n * tc.f0 * Math.sqrt(1.0 + tc.b * n * n);
+          const amp = n === 1 ? 0.03 : (n <= 4 ? 0.16 : 0.12 / Math.sqrt(n - 3));
+          s += amp * Math.sin(2 * Math.PI * fn * t);
+        }
+        ring[head & 65535] = s;
+        head++;
+      }
+      wasm.process_audio(head & 65535);
+    }
+    assert.equal(statsI32[3], tc.midi, `real sub-bass MIDI ${tc.midi} failed to lock, got MIDI ${statsI32[3]} (${statsF32[0].toFixed(2)} Hz)`);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
