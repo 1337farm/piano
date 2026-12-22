@@ -137,7 +137,9 @@ export function processPassiveLearningAndAdvance() {
             tel.style.color = '#ffcc00';
         } else if (Globals.activeSource) {
             const confPct = Math.min(100, Math.max(0, confidence * 10)).toFixed(0);
-            tel.innerText = `[TELEMETRY] PITCH: ${rawPitch.toFixed(1)}Hz | SNR: ${snr.toFixed(1)}dB | FIT: ${confPct}% | GEAR: ${AppState.strobeGear}x`;
+            const unisonWidth = Number.isFinite(Globals.uiF32[11]) ? Globals.uiF32[11] : 0;
+            const uniTag = unisonWidth >= 1.5 ? ` | UNI: ${unisonWidth.toFixed(1)}c!` : ` | UNI: ${unisonWidth.toFixed(1)}c`;
+            tel.innerText = `[TELEMETRY] PITCH: ${rawPitch.toFixed(1)}Hz | SNR: ${snr.toFixed(1)}dB | FIT: ${confPct}%${uniTag} | GEAR: ${AppState.strobeGear}x`;
             tel.style.display = 'block';
             tel.style.color = status > 0 ? 'var(--calibrated-notes, #00ff00)' : '#ffcc00';
         } else {

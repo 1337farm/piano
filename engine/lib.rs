@@ -228,6 +228,8 @@ pub extern "C" fn init() {
             MEM.stretch[m] = 0.0;
         }
         for i in 0..12 { MEM.temperament[i] = 0.0; }
+        for i in 0..RING_SIZE { MEM.ring_buf[i] = 0.0; }
+        for i in 0..FFT_SIZE { MEM.unroll[i] = 0.0; }
         for i in 0..16 { MEM.stats[i] = 0.0; }
         for i in 0..(MAX_HARMONICS * 4) { MEM.harmonics[i] = 0.0; }
         MEM.canary_pre = CANARY_MAGIC;
@@ -556,6 +558,17 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let mut top_scores = [-999.0f32; TOP_K];
         let mut top_cnt = 0usize;
 
+        let prom_scale = if CFG.prominence_db > 0.0 {
+            (CFG.prominence_db / 12.0).clamp(0.4, 2.5)
+        } else {
+            1.0
+        };
+        let bass_snr_min = if CFG.bass_snr_db > 0.0 {
+            CFG.bass_snr_db.clamp(4.0, 40.0)
+        } else {
+            10.0
+        };
+
         for k in min_bin..max_bin {
             let db = MEM.fft_mag[k];
             let freq = (k as f32) * bin_hz;
@@ -563,11 +576,12 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             if db > floor_db && db >= MEM.fft_mag[k - 1] && db >= MEM.fft_mag[k + 1] {
                 let prom = local_prominence(k);
                 let snr = db - MEM.noise_floor[k];
-                let mut min_prom: f32 = if freq > 2000.0 { 6.5 } else if freq < 90.0 { 8.5 } else { 5.0 };
+                let base_prom: f32 = if freq > 2000.0 { 6.5 } else if freq < 90.0 { 8.5 } else { 5.0 };
+                let mut min_prom: f32 = base_prom * prom_scale;
                 if freq > 2000.0 && db < -82.0 {
-                    min_prom = min_prom.max(12.0);
+                    min_prom = min_prom.max(12.0 * prom_scale);
                 } else if freq >= 1000.0 && freq <= 2000.0 && db < -72.0 {
-                    min_prom = min_prom.max(18.0);
+                    min_prom = min_prom.max(18.0 * prom_scale);
                 }
                 if prom >= min_prom && snr >= 8.0 {
                     let treble_boost = if freq > 1800.0 {
@@ -612,6 +626,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             MEM.stats[5] = 0.0;
             MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
             MEM.stats[7] = f32::from_bits(0u32);
+            MEM.stats[11] = 0.0;
             CFG.lock_frames = 0;
             return 0;
         }
@@ -742,6 +757,45 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 MEM.stats[5] = 0.0;
                 MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
                 MEM.stats[7] = f32::from_bits(0u32);
+                MEM.stats[11] = 0.0;
+                CFG.lock_frames = 0;
+                return 0;
+            }
+        }
+
+        // Unharmonic / soundboard-impossible sub-52 Hz room/mechanical rumble gate:
+        // Piano soundboards cannot radiate 27.5..51.9 Hz fundamentals +10 dB louder than all
+        // upper partials (n=2..8), whereas pure test sines have very high local prominence (>40 dB).
+        // Reject low-prominence (<26 dB) sub-52 Hz peaks lacking strong upper piano partials.
+        if peak_freq < 52.0 && !is_exact_mains {
+            let mut bass_harm = 0i32;
+            let mut strong_upper = false;
+            let b_sub = est_piano_b(peak_freq);
+            for n_h in 2..=8 {
+                let nf = n_h as f32;
+                let fh = peak_freq * nf * sqrt_f32(1.0 + b_sub * nf * nf);
+                let cb = (fh / bin_hz) as usize;
+                let lo = cb.saturating_sub(4).max(min_bin);
+                let hi = (cb + 4).min(HALF_FFT - 2);
+                for kk in lo..=hi {
+                    let mdb = MEM.fft_mag[kk];
+                    if mdb > peak_db - 22.0 && local_prominence(kk) >= 6.0 {
+                        bass_harm += 1;
+                        if mdb > peak_db - 10.0 { strong_upper = true; }
+                        break;
+                    }
+                }
+            }
+            if (bass_harm < 2 || !strong_upper) && local_prominence(peak_bin) < 26.0 {
+                MEM.stats[0] = 0.0;
+                MEM.stats[1] = 0.0;
+                MEM.stats[2] = 0.0;
+                MEM.stats[3] = f32::from_bits(0u32);
+                MEM.stats[4] = 0.0;
+                MEM.stats[5] = 0.0;
+                MEM.stats[6] = f32::from_bits(CFG.startup_frames as u32);
+                MEM.stats[7] = f32::from_bits(0u32);
+                MEM.stats[11] = 0.0;
                 CFG.lock_frames = 0;
                 return 0;
             }
@@ -926,7 +980,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         let p_prom = local_prominence(bk);
                         let p_snr = bdb - MEM.noise_floor[bk];
                         let rel_floor = if m <= 48 && peak_freq > 400.0 { peak_db - 24.0 } else { peak_db - 36.0 };
-                        if p_prom >= 4.5 && p_snr >= 10.0 && bdb > rel_floor {
+                        if p_prom >= 4.5 && p_snr >= bass_snr_min && bdb > rel_floor {
                             matched += 1;
                             if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
                             if (n_i == 2 || n_i == 3) && bdb > peak_db - 26.0 && p_prom >= 6.0 { has_low_strong = true; }

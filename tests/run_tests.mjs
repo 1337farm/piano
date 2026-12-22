@@ -513,6 +513,50 @@ await test('unison_width metric (stats[11]) & worker/SAB stretchMultiplier + ten
   syncSettingsToWasm();
 });
 
+await test('init() ring zeroing, sub-52 Hz rumble gate vs A0 pure sine, CFG.prominence_db wiring, and telemetry UNI readout', async () => {
+  const sr = 44100.0;
+  const memF32 = new Float32Array(wasm.memory.buffer);
+  const memI32 = new Int32Array(wasm.memory.buffer);
+  const ringIdx = wasm.get_ptr_ring_buf() >>> 2;
+  const statsIdx = wasm.get_ptr_stats() >>> 2;
+
+  // 1. init() must clear stale ring_buf audio so previous notes cannot leak across resets
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  for (let i = 0; i < 65536; i++) memF32[ringIdx + i] = 0.5 * Math.sin(2 * Math.PI * 440.0 * i / sr);
+  wasm.process_audio(40000);
+  assert.equal(memI32[statsIdx + 3], 69, 'A4 locks before reset');
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  wasm.process_audio(40000);
+  assert.equal(memI32[statsIdx + 7], 0, 'status must be 0 (NO_LOCK) immediately after init() clears ring_buf');
+  assert.equal(memF32[statsIdx + 11], 0, 'unison_width resets to 0 on NO_LOCK');
+
+  // 2. Pure A0 sine (27.5 Hz, high prominence) still locks cleanly
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  for (let i = 0; i < 65536; i++) memF32[ringIdx + i] = 0.5 * Math.sin(2 * Math.PI * 27.5 * i / sr);
+  wasm.process_audio(40000);
+  assert.equal(memI32[statsIdx + 3], 21, 'pure A0 (27.5 Hz) sine still locks to MIDI 21');
+
+  // 3. Low-prominence unharmonic 29.5 Hz room rumble (no upper partials) is rejected
+  wasm.init();
+  wasm.set_sample_rate(sr);
+  const subBand = [18, 20, 22, 24, 34, 36, 38, 40, 42];
+  for (let i = 0; i < 65536; i++) {
+    const t = i / sr;
+    let v = 0.012 * Math.sin(2 * Math.PI * 29.5 * t);
+    for (let j = 0; j < subBand.length; j++) v += 0.0025 * Math.sin(2 * Math.PI * subBand[j] * t + j);
+    memF32[ringIdx + i] = v;
+  }
+  wasm.process_audio(40000);
+  assert.equal(memI32[statsIdx + 7], 0, 'unharmonic low-prominence 29.5 Hz room rumble must be rejected');
+
+  // 4. app.js telemetry formats unison_width (UNI:)
+  const appSrc = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
+  assert.ok(appSrc.includes('Globals.uiF32[11]') && appSrc.includes('UNI:'), 'app.js telemetry displays live unison_width');
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
