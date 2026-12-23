@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as audioMod from '../audio.js';
+import { Globals as GlobalsRef } from '../state.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -931,6 +933,42 @@ await test('worker.js SIMD128 auto-detection probe & engine.simd.wasm parity', a
     assert.equal(sExp.health_check(), 1, 'engine.simd.wasm health_check must succeed');
     assert.equal(sMemF32[hIdx + 1], 43.0, 'engine.simd.wasm health_check must double health_in');
   }
+});
+
+await test('visibilitychange/pagehide lifecycle guard releases mic on hide cleanly', () => {
+  const docHandlers = {};
+  const winHandlers = {};
+  const fakeDoc = { hidden: false, addEventListener: (ev, fn) => { docHandlers[ev] = fn; } };
+  const fakeWin = { addEventListener: (ev, fn) => { winHandlers[ev] = fn; } };
+
+  let stopped = 0;
+  let disconnectCalled = 0;
+  const fakeTrack = { stop: () => { stopped++; } };
+  const prevSource = GlobalsRef.activeSource;
+  const prevStream = GlobalsRef.micStream;
+  const prevLoop = GlobalsRef.isLooping;
+
+  assert.equal(typeof audioMod.installLifecycleGuards, 'function', 'installLifecycleGuards must be exported');
+  assert.equal(audioMod.installLifecycleGuards(() => {}, fakeDoc, fakeWin), true);
+  assert.equal(typeof docHandlers.visibilitychange, 'function', 'must bind visibilitychange');
+  assert.equal(typeof winHandlers.pagehide, 'function', 'must bind pagehide');
+
+  // Simulate active mic session being backgrounded via visibilitychange
+  GlobalsRef.activeSource = { disconnect: () => { disconnectCalled++; } };
+  GlobalsRef.micStream = { getTracks: () => [fakeTrack] };
+  GlobalsRef.isLooping = true;
+
+  fakeDoc.hidden = true;
+  docHandlers.visibilitychange();
+  assert.equal(stopped, 1, 'mic track must stop when tab becomes hidden');
+  assert.equal(disconnectCalled, 1, 'audio source must disconnect when tab becomes hidden');
+  assert.equal(GlobalsRef.activeSource, null, 'activeSource must clear on hide');
+  assert.equal(GlobalsRef.isLooping, false, 'rAF loop flag must clear on hide');
+
+  // Restore clean state
+  GlobalsRef.activeSource = prevSource;
+  GlobalsRef.micStream = prevStream;
+  GlobalsRef.isLooping = prevLoop;
 });
 
 // ---------------------------------------------------------------------------

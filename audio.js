@@ -15,6 +15,40 @@ import { refreshCanvasElements, updateMaestroUI, drawGraph } from './render.js';
 let cachedTelEl = null;
 let cachedFpsEl = null;
 let stalledShown = false;
+let lifecycleInstalled = false;
+let suspendedForHide = false;
+let lastDataVersionCb = null;
+
+export function installLifecycleGuards(onDataVersion, targetDoc, targetWin) {
+    if (onDataVersion) lastDataVersionCb = onDataVersion;
+    const doc = targetDoc || (typeof document !== 'undefined' ? document : null);
+    const win = targetWin || (typeof window !== 'undefined' ? window : null);
+    if (!doc && !win) return false;
+    if (lifecycleInstalled && !targetDoc && !targetWin) return true;
+
+    const onHide = () => {
+        if (Globals.activeSource) {
+            suspendedForHide = true;
+            stopAudio();
+        }
+    };
+    const onVisibility = () => {
+        if (doc && doc.hidden) {
+            onHide();
+        } else if (suspendedForHide && !Globals.activeSource && !Globals.isInitializing) {
+            suspendedForHide = false;
+            Promise.resolve(startSystem(lastDataVersionCb)).catch(() => {});
+        }
+    };
+    if (doc && typeof doc.addEventListener === 'function') {
+        doc.addEventListener('visibilitychange', onVisibility);
+    }
+    if (win && typeof win.addEventListener === 'function') {
+        win.addEventListener('pagehide', onHide);
+    }
+    if (!targetDoc && !targetWin) lifecycleInstalled = true;
+    return true;
+}
 
 export function wakeMainLoop() {
     if (Globals.isLooping && !Globals.loopFrameId && typeof requestAnimationFrame === 'function') {
@@ -101,6 +135,7 @@ export function spawnWorker(sampleRate = 44100) {
 }
 
 export async function startSystem(onDataVersion) {
+    installLifecycleGuards(onDataVersion);
     if (Globals.isInitializing || Globals.activeSource) return;
     Globals.isInitializing = true;
     try {
