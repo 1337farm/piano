@@ -1175,6 +1175,36 @@ await test('syncSettingsToWasm populates RSAB slot 9 (dsp_params) defaults witho
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
+await test('FrameGovernor adapts 60/90/120 Hz and clampStrobeStep prevents wagon-wheel aliasing', async () => {
+  const { UiPhysics, createFrameGovernor } = await import('../math.js');
+  // Anti-flicker Nyquist clamp across extreme detune & all gears
+  for (const gear of [1, 2, 3]) {
+    const arcStep = (Math.PI * 2) / (12 * gear);
+    for (const cents of [-50, -35, 35, 50]) {
+      const step = UiPhysics.clampStrobeStep(cents, gear, 1.0, false);
+      const rmStep = UiPhysics.clampStrobeStep(cents, gear, 1.0, true);
+      assert.ok(Math.abs(step) <= arcStep * 0.25 + 1e-9, `gear ${gear} exceeded 0.25*arcStep`);
+      assert.ok(Math.abs(rmStep) <= arcStep * 0.12 + 1e-9, `reducedMotion exceeded 0.12*arcStep`);
+    }
+  }
+  // Frame-rate-independent needle easing (two 120 Hz half-steps match one 60 Hz step)
+  const one60 = UiPhysics.stepNeedle(0, 10, 1.0);
+  const two120 = UiPhysics.stepNeedle(UiPhysics.stepNeedle(0, 10, 0.5), 10, 0.5);
+  assert.ok(Math.abs(one60 - two120) < 1e-6, 'dtScale easing mismatch');
+
+  // Governor: starts at 90 Hz, promotes to 120 Hz under headroom, drops to 90/60 Hz under throttle
+  const gov = createFrameGovernor({ initialHz: 90, reducedMotion: false });
+  assert.equal(gov.targetHz, 90);
+  for (let i = 0; i < 24; i++) gov.record(1.0, 11.1, 4000 + i * 11);
+  assert.equal(gov.targetHz, 120, 'should promote 90 -> 120 Hz with low workMs');
+  for (let i = 0; i < 4; i++) gov.record(6.0, 14.0, 7000 + i * 14);
+  assert.equal(gov.targetHz, 90, 'should demote 120 -> 90 Hz on slow frames');
+  for (let i = 0; i < 4; i++) gov.record(8.0, 18.0, 9000 + i * 18);
+  assert.equal(gov.targetHz, 60, 'should demote 90 -> 60 Hz on heavy throttling');
+  const rmGov = createFrameGovernor({ initialHz: 120, reducedMotion: true });
+  assert.equal(rmGov.targetHz, 60, 'reducedMotion must cap at 60 Hz');
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (appMod.__TEST_API__.syncChannel?.close) appMod.__TEST_API__.syncChannel.close();
 process.exit(failed > 0 ? 1 : 0);

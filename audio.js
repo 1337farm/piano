@@ -7,7 +7,7 @@
 // Layer 2 module: AudioContext, AudioWorklet, Worker orchestration, and
 // Coalesced Edge-Triggered Atomics.waitAsync Doorbell (replaces setInterval polling).
 import { AppState, Globals } from './state.js';
-import { Watchdog } from './math.js';
+import { Watchdog, createFrameGovernor } from './math.js';
 import { $, showInfoToast } from './utils.js';
 import { syncSettingsToWasm, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth, sabIdx, UI_SAB_BYTES } from './wasm.js';
 import { refreshCanvasElements, updateMaestroUI, drawGraph } from './render.js';
@@ -18,6 +18,11 @@ let stalledShown = false;
 let lifecycleInstalled = false;
 let suspendedForHide = false;
 let lastDataVersionCb = null;
+let lastTickMs = 0;
+const prefersReducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
+const frameGov = createFrameGovernor({ initialHz: 90, reducedMotion: prefersReducedMotion });
 
 export function installLifecycleGuards(onDataVersion, targetDoc, targetWin) {
     if (onDataVersion) lastDataVersionCb = onDataVersion;
@@ -219,6 +224,7 @@ export function stopAudio() {
 export function tickMain(now = performance.now()) {
     Globals.loopFrameId = null;
     let needsAnim = false;
+    let dtMs = frameGov.budgetMs;
     if (Globals.uiI32 && Globals.uiF32) {
         const frameVer = Atomics.load(Globals.uiI32, sabIdx(2, 100));
         if (frameVer !== Globals.lastUiFrame) {
@@ -234,7 +240,10 @@ export function tickMain(now = performance.now()) {
         }
 
 
-        needsAnim = updateMaestroUI() === true;
+        dtMs = lastTickMs > 0 ? Math.min(50, Math.max(1, now - lastTickMs)) : frameGov.budgetMs;
+        lastTickMs = now;
+        const dtScale = dtMs / 16.6667;
+        needsAnim = updateMaestroUI(dtScale, prefersReducedMotion) === true;
         if (Globals.forceGraphRedraw) drawGraph();
 
         if (AppState.isFpsEnabled) {
@@ -260,10 +269,12 @@ export function tickMain(now = performance.now()) {
         }
     }
 
-    // Zero-rAF event-driven cadence: sleep completely when idle; step at ~60 Hz only during active decay/redraw.
+    // Zero-rAF event-driven adaptive cadence (60/90/120 Hz): sleep completely when idle.
     if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw)) {
         const elapsed = performance.now() - now;
-        const delay = Math.max(4, Math.round(16.67 - (elapsed > 0 ? elapsed : 0)));
-        Globals.loopFrameId = setTimeout(tickMain, delay);
+        frameGov.record(elapsed, dtMs, now);
+        Globals.loopFrameId = setTimeout(tickMain, frameGov.nextDelayMs(elapsed));
+    } else {
+        lastTickMs = 0;
     }
 }

@@ -220,11 +220,84 @@ export const GraphMath = {
 
 export const UiPhysics = {
     easing: NEEDLE_EASING,
-    stepNeedle(currentCents, targetCents) {
+    stepNeedle(currentCents, targetCents, dtScale = 1.0) {
         if (!Number.isFinite(targetCents)) return currentCents;
-        return currentCents + (targetCents - currentCents) * NEEDLE_EASING;
+        const s = (Number.isFinite(dtScale) && dtScale > 0) ? Math.min(dtScale, 3.0) : 1.0;
+        const alpha = s === 1.0 ? NEEDLE_EASING : (1 - Math.pow(1 - NEEDLE_EASING, s));
+        return currentCents + (targetCents - currentCents) * alpha;
+    },
+    // Anti-aliasing / photosensitive-safe strobe step clamp:
+    // Caps angular advance strictly below the 0.5 * arcStep Nyquist wagon-wheel limit
+    // (0.25 normal, 0.12 reduced-motion) so high gear or large cents detune never flashes
+    // backward or flickers, regardless of 60 / 90 / 120 Hz refresh cadence.
+    clampStrobeStep(cents, gear = 1, dtScale = 1.0, reducedMotion = false) {
+        const g = Math.max(1, gear || 1);
+        const arcStep = (Math.PI * 2) / (12 * g);
+        const s = (Number.isFinite(dtScale) && dtScale > 0) ? Math.min(dtScale, 3.0) : 1.0;
+        const raw = (Number.isFinite(cents) ? cents : 0) * 0.008 * g * s;
+        const maxStep = arcStep * (reducedMotion ? 0.12 : 0.25);
+        return Math.max(-maxStep, Math.min(maxStep, raw));
     }
 };
+
+// Pure Zero-rAF adaptive refresh governor (60 / 90 / 120 Hz ladder).
+// Measures actual frame workMs & inter-frame dt during active strobe/needle motion,
+// stepping up to 90/120 Hz only with ample headroom and stepping down promptly on throttling.
+export const REFRESH_TIERS_HZ = Object.freeze([60, 90, 120]);
+
+export function createFrameGovernor({ initialHz = 90, reducedMotion = false } = {}) {
+    const startIdx = reducedMotion ? 0 : Math.max(0, REFRESH_TIERS_HZ.indexOf(initialHz));
+    let tierIdx = startIdx;
+    let lastChangeMs = -Infinity;
+    const workWin = [];
+    let slowCount = 0;
+    let okCount = 0;
+
+    return {
+        get targetHz() { return REFRESH_TIERS_HZ[tierIdx]; },
+        get budgetMs() { return 1000 / REFRESH_TIERS_HZ[tierIdx]; },
+        record(workMs, dtMs, nowMs = 0) {
+            if (reducedMotion) { tierIdx = 0; return REFRESH_TIERS_HZ[0]; }
+            const budget = 1000 / REFRESH_TIERS_HZ[tierIdx];
+            const w = Number.isFinite(workMs) && workMs >= 0 ? workMs : 0;
+            const dt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : budget;
+            workWin.push(w);
+            if (workWin.length > 16) workWin.shift();
+
+            const isSlow = w > budget * 0.55 || dt > budget * 1.35;
+            if (isSlow) {
+                slowCount++;
+                okCount = 0;
+            } else {
+                slowCount = Math.max(0, slowCount - 1);
+                okCount++;
+            }
+
+            if (slowCount >= 4 && tierIdx > 0 && (nowMs - lastChangeMs) >= 1500) {
+                tierIdx--;
+                lastChangeMs = nowMs;
+                slowCount = 0;
+                okCount = 0;
+            } else if (okCount >= 24 && tierIdx < REFRESH_TIERS_HZ.length - 1 && (nowMs - lastChangeMs) >= 3000) {
+                const nextBudget = 1000 / REFRESH_TIERS_HZ[tierIdx + 1];
+                const sorted = workWin.slice().sort((a, b) => a - b);
+                const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+                if (p95 <= nextBudget * 0.35 && dt <= budget * 1.2) {
+                    tierIdx++;
+                    lastChangeMs = nowMs;
+                    slowCount = 0;
+                    okCount = 0;
+                }
+            }
+            return REFRESH_TIERS_HZ[tierIdx];
+        },
+        nextDelayMs(elapsedMs = 0) {
+            const budget = 1000 / REFRESH_TIERS_HZ[tierIdx];
+            const e = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+            return Math.max(2, Math.round(budget - e));
+        }
+    };
+}
 
 export const Watchdog = {
     isStalled(lastHeartbeatMs, nowMs, timeoutMs = 2500) {

@@ -35,7 +35,7 @@ export function refreshCanvasElements() {
     strobeBgKey = '';
 }
 
-export function updateMaestroUI() {
+export function updateMaestroUI(dtScale = 1.0, reducedMotion = false) {
     if (!Globals.uiF32 || !Globals.uiI32) return;
     const s = sabIdx(1, 0);
     const pitch = Globals.uiF32[s] || 0;
@@ -48,9 +48,9 @@ export function updateMaestroUI() {
 
     // Organic 0.11344 needle easing
     if (status > 0 && pitch > 10) {
-        Globals.needleCents = UiPhysics.stepNeedle(Globals.needleCents, cents);
+        Globals.needleCents = UiPhysics.stepNeedle(Globals.needleCents, cents, dtScale);
     } else {
-        Globals.needleCents = UiPhysics.stepNeedle(Globals.needleCents, 0);
+        Globals.needleCents = UiPhysics.stepNeedle(Globals.needleCents, 0, dtScale);
     }
 
     const isSettledIdle = status === 0 && Math.abs(Globals.needleCents) < 0.01;
@@ -75,11 +75,11 @@ export function updateMaestroUI() {
         return false;
     }
     idleDrawn = false;
-    drawStrobe(status, Globals.needleCents, pllRe, pllIm, unisonWidth);
+    drawStrobe(status, Globals.needleCents, pllRe, pllIm, unisonWidth, dtScale, reducedMotion);
     return true;
 }
 
-function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
+function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0, dtScale = 1.0, reducedMotion = false) {
     if (!strobeCtx || !strobeCanvas) return;
     const w = strobeCanvas.width;
     const h = strobeCanvas.height;
@@ -128,8 +128,10 @@ function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
     const segments = 12 * (AppState.strobeGear || 1);
     const phase = Math.atan2(pllIm, pllRe);
     if (status > 0) {
-        Globals.strobePhase = (Globals.strobePhase + cents * 0.008 * (AppState.strobeGear || 1)) % (Math.PI * 2);
+        const dPhase = UiPhysics.clampStrobeStep(cents, AppState.strobeGear || 1, dtScale, reducedMotion);
+        Globals.strobePhase = (Globals.strobePhase + dPhase) % (Math.PI * 2);
         const angleBase = Globals.strobePhase + phase * 0.25;
+        strobeCtx.globalAlpha = reducedMotion ? 0.45 : 1.0;
         strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.active;
         strobeCtx.lineWidth = 8;
         const arcStep = (Math.PI * 2) / segments;
@@ -141,6 +143,7 @@ function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
             strobeCtx.arc(cx, cy, sr, a0, a0 + arcStep * 0.45);
         }
         strobeCtx.stroke();
+        strobeCtx.globalAlpha = 1.0;
     }
 
     // Center deviation needle (-50c .. +50c mapped to -60° .. +60°)
