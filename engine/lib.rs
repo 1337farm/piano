@@ -494,12 +494,9 @@ pub extern "C" fn calculate_optimal_curve() {
         x[69] = 0.0;
 
 
+        let _ = ref_hz;
         for m in 21..=108 {
-            let et_hz = ref_hz * exp2_f32(((m as f32) - 69.0) / 12.0);
-            let temp_c = MEM.temperament[m % 12];
-            let stretch_c = x[m] * mult;
-            let target_hz = et_hz * exp2_f32((stretch_c + temp_c) / 1200.0);
-            MEM.stretch[m] = scrub_f32(1200.0 * log2_sym(target_hz / et_hz));
+            MEM.stretch[m] = scrub_f32(x[m] * mult + MEM.temperament[m % 12]);
         }
     }
 }
@@ -555,6 +552,7 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
 }
 
 
+#[inline(never)]
 fn perform_fft() {
     unsafe {
         let fft_re = (&raw mut MEM.fft_re).cast::<f32>();
@@ -601,14 +599,23 @@ fn perform_fft() {
                 let b1r = x1r - x3r;
                 let b1i = x1i - x3i;
 
-                *fft_re.add(r) = a0r + b0r;
-                *fft_im.add(r) = a0i + b0i;
-                *fft_re.add(r + 1) = a1r + b1i;
-                *fft_im.add(r + 1) = a1i - b1r;
-                *fft_re.add(r + 2) = a0r - b0r;
-                *fft_im.add(r + 2) = a0i - b0i;
-                *fft_re.add(r + 3) = a1r - b1i;
-                *fft_im.add(r + 3) = a1i + b1r;
+                #[cfg(target_feature = "simd128")]
+                {
+                    use core::arch::wasm32::{f32x4, v128_store};
+                    v128_store(fft_re.add(r) as *mut _, f32x4(a0r + b0r, a1r + b1i, a0r - b0r, a1r - b1i));
+                    v128_store(fft_im.add(r) as *mut _, f32x4(a0i + b0i, a1i - b1r, a0i - b0i, a1i + b1r));
+                }
+                #[cfg(not(target_feature = "simd128"))]
+                {
+                    *fft_re.add(r) = a0r + b0r;
+                    *fft_im.add(r) = a0i + b0i;
+                    *fft_re.add(r + 1) = a1r + b1i;
+                    *fft_im.add(r + 1) = a1i - b1r;
+                    *fft_re.add(r + 2) = a0r - b0r;
+                    *fft_im.add(r + 2) = a0i - b0i;
+                    *fft_re.add(r + 3) = a1r - b1i;
+                    *fft_im.add(r + 3) = a1i + b1r;
+                }
             }
         } else {
             let pad = FFT_SIZE - active_len;
