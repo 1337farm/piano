@@ -7,7 +7,7 @@
     "test": "node tests/run_tests.mjs && node tests/audio_samples.test.mjs && node tests/stress_audio.test.mjs",
     "test:pure": "node tests/run_tests.mjs",
     "test:audio": "node tests/audio_samples.test.mjs",
-    "build:wasm": "rustc --target wasm32-unknown-unknown --crate-type cdylib -C opt-level=3 -C lto=fat -C panic=abort -C link-arg=-zstack-size=32768 engine/lib.rs -o engine.raw.wasm && (command -v rattle_wasm_opt >/dev/null 2>&1 && rattle_wasm_opt engine.raw.wasm engine.wasm && rm -f engine.raw.wasm || mv engine.raw.wasm engine.wasm)",
+    "build:wasm": "rustc --target wasm32-unknown-unknown --crate-type cdylib -C opt-level=3 -C lto=fat -C panic=abort -C link-arg=-zstack-size=32768 engine/lib.rs -o engine.raw.wasm && (command -v rattle_wasm_opt >/dev/null 2>&1 && rattle_wasm_opt --slots engine/slots.manifest engine.raw.wasm engine.wasm && rm -f engine.raw.wasm || mv engine.raw.wasm engine.wasm)",
     "fetch:corpus": "node scripts/fetch_corpus.mjs",
     "test:corpus": "node tests/corpus_tester.mjs",
     "test:stress": "node tests/stress_audio.test.mjs",
@@ -16,8 +16,9 @@
     "extend:short": "node scripts/extend_short_samples.mjs",
     "forensics": "node scripts/forensics.mjs",
     "test:metrology": "node tests/metrology.test.mjs",
-    "build:wasm:simd": "rustc --target wasm32-unknown-unknown --crate-type cdylib -C opt-level=3 -C lto=fat -C panic=abort -C target-feature=+simd128 -C link-arg=-zstack-size=32768 engine/lib.rs -o engine.simd.raw.wasm && (command -v rattle_wasm_opt >/dev/null 2>&1 && rattle_wasm_opt engine.simd.raw.wasm engine.simd.wasm && rm -f engine.simd.raw.wasm || mv engine.simd.raw.wasm engine.simd.wasm)",
-    "check:wasm": "node scripts/check_wasm.mjs"
+    "build:wasm:simd": "rustc --target wasm32-unknown-unknown --crate-type cdylib -C opt-level=3 -C lto=fat -C panic=abort -C target-feature=+simd128 -C link-arg=-zstack-size=32768 engine/lib.rs -o engine.simd.raw.wasm && (command -v rattle_wasm_opt >/dev/null 2>&1 && rattle_wasm_opt --slots engine/slots.manifest engine.simd.raw.wasm engine.simd.wasm && rm -f engine.simd.raw.wasm || mv engine.simd.raw.wasm engine.simd.wasm)",
+    "check:wasm": "node scripts/check_wasm.mjs",
+    "bench:ab": "node scripts/bench_ab.mjs"
   },
   "license": "LicenseRef-DanielWhite-Mandatory-Attribution-1.0",
   "_attribution": {

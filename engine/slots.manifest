@@ -1,0 +1,25 @@
+# Maestro Piano Tuner — Canonical UI SharedArrayBuffer Slot Manifest (RSAB v1)
+# Packed deterministically at compile time by `rattle_wasm_opt --slots engine/slots.manifest`
+# into the `rattle_sab_layout` WASM custom section (zero linear-memory overhead).
+# Format: <id> <name> <u8|i8|u16|i16|u32|i32|f32|f64> <len> [atomic|alias]
+# Zero dead slots (402..405, 419, 420..438, 439, 500..502 removed).
+
+1   stats             f32  12
+2   data_version      i32  1    atomic
+3   doorbell          i32  1    atomic
+4   curve_version     i32  1    atomic
+5   temperament       f32  12
+6   stretch           f32  128
+7   settings_ver      i32  1    atomic
+8   ref_pitch         f32  1
+9   dsp_params        f32  13
+10  pure12            i32  1
+11  stretch_mult      f32  1
+12  locked_midi       i32  1
+13  lock_window_c     f32  1
+14  curve_cmd         i32  1    atomic
+15  curve_payload     f32  128
+16  health_in         f32  1
+17  health_out        f32  1
+18  health_canary     i32  1    atomic
+19  harmonics         f32  48
