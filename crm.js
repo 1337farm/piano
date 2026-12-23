@@ -236,7 +236,6 @@ export async function renderLibrary() {
                         <div class="lib-item-meta"><span>${escapeHtml(dStr)}</span> ${distStr}</div>
                         ${safeNotes}
                     </div>
-                    ${p.type === 'named' ? '<button class="btn icon-btn">✎</button>' : ''}
                 `;
                 const cb = item.querySelector('.lib-cb');
                 if (cb) {
@@ -245,8 +244,6 @@ export async function renderLibrary() {
                 }
                 const body = item.querySelector('.lib-item-body');
                 if (body) body.addEventListener('click', () => loadProfile(p.id));
-                const editBtn = item.querySelector('.icon-btn');
-                if (editBtn) editBtn.addEventListener('click', () => openEditProfile(p.id));
                 cont.appendChild(item);
             });
             updateMasterCheckbox(type === 'auto' ? 'auto' : 'named');
@@ -255,13 +252,6 @@ export async function renderLibrary() {
         renderType('named', nCont, 'cb-all-named');
         renderType('auto', aCont, 'cb-all-auto');
     } catch (e) { console.error('Render Library Error:', e); }
-}
-
-export function loadMoreLibrary() {
-    const q = $('lib-search-input');
-    if (q && q.value.trim().length > 0) return;
-    libVirtualLimit += 50;
-    renderLibrary();
 }
 
 export async function loadProfile(id) {
@@ -288,60 +278,6 @@ export async function loadProfile(id) {
     }
 }
 
-export async function openEditProfile(id) {
-    try {
-        const p = await StorageDB.getProfile(id);
-        if (!p) throw new Error('Profile not found.');
-        if ($('edit-id')) $('edit-id').value = p.id;
-        if ($('edit-inst-name')) $('edit-inst-name').value = p.name || '';
-        if ($('edit-notes')) $('edit-notes').value = p.notes || '';
-        if ($('lib-edit-bg')) $('lib-edit-bg').style.display = 'block';
-        if ($('lib-edit-modal')) $('lib-edit-modal').style.display = 'flex';
-    } catch (e) { showInfoToast('EDIT ERROR', e.message, null, true); }
-}
-
-export function closeEditProfile() {
-    if ($('lib-edit-bg')) $('lib-edit-bg').style.display = 'none';
-    if ($('lib-edit-modal')) $('lib-edit-modal').style.display = 'none';
-}
-
-export async function saveEditProfile() {
-    try {
-        const id = $('edit-id') ? $('edit-id').value : '';
-        const p = await StorageDB.getProfile(id);
-        if (!p) throw new Error('Profile not found.');
-        p.name = ($('edit-inst-name') ? $('edit-inst-name').value.trim() : '') || 'Unnamed Piano';
-        p.notes = $('edit-notes') ? $('edit-notes').value.trim() : '';
-        await StorageDB.saveProfile(p);
-        if (syncChannel) syncChannel.postMessage('sync_trigger');
-        closeEditProfile();
-        await renderLibrary();
-        await populateDatalist();
-        showInfoToast('UPDATED', 'Profile changes saved.', null, false);
-    } catch (e) { showInfoToast('UPDATE FAILED', e.message, null, true); }
-}
-
-export async function updateSnapshotGps() {
-    const id = $('edit-id') ? $('edit-id').value : '';
-    if (!id) return;
-    try {
-        const p = await StorageDB.getProfile(id);
-        if (!p) return;
-        const lat = StorageCache.get('activeLat');
-        const lng = StorageCache.get('activeLng');
-        if (lat != null && lng != null) {
-            p.lat = lat;
-            p.lng = lng;
-            await StorageDB.saveProfile(p);
-            if (syncChannel) syncChannel.postMessage('sync_trigger');
-            showInfoToast('GPS UPDATED', 'Snapshot location pinned to current coordinates.', null, false);
-            await renderLibrary();
-        } else {
-            showInfoToast('NO GPS', 'Waiting for location services...', null, true);
-        }
-    } catch (e) {}
-}
-
 export async function exportLibrary() {
     if (typeof document === 'undefined') return;
     const cbs = document.querySelectorAll('.lib-cb:checked');
@@ -362,39 +298,11 @@ export async function exportLibrary() {
     } catch (e) { showInfoToast('EXPORT ERROR', e.message, null, true); }
 }
 
-export async function importLibrary(e) {
-    const files = e && e.target && e.target.files;
-    if (!files || files.length === 0) return;
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-        try {
-            const data = JSON.parse(ev.target.result);
-            if (!Array.isArray(data)) throw new Error('Invalid format.');
-            let count = 0;
-            for (const item of data) {
-                if (item.id && item.type) {
-                    await StorageDB.saveProfile(item);
-                    count++;
-                }
-            }
-            if (syncChannel) syncChannel.postMessage('sync_trigger');
-            showInfoToast('IMPORT SUCCESS', `${count} profiles loaded.`, null, false);
-            await renderLibrary();
-            await populateDatalist();
-        } catch (err) {
-            showInfoToast('IMPORT ERROR', 'File is corrupted or invalid.', null, true);
-        }
-    };
-    reader.readAsText(files[0]);
-    e.target.value = '';
-}
-
 if (typeof window !== 'undefined') {
     Object.assign(window.CRM = window.CRM || {}, {
         initCRM, toggleLibrary, toggleLibSort, renderLibrary, loadProfile,
         saveToLibrary, selectAllLibrary, updateMasterCheckbox, deleteSelectedLibrary,
-        openEditProfile, closeEditProfile, saveEditProfile, updateSnapshotGps,
-        exportLibrary, importLibrary, loadMoreLibrary
+        exportLibrary
     });
 }
 

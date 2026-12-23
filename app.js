@@ -51,7 +51,8 @@ function triggerShadowSave() {
 
 const bindLongPress = () => {
     const strobe = $('ph-strobe');
-    if (!strobe) return;
+    if (!strobe || strobe.dataset.bound === '1') return;
+    strobe.dataset.bound = '1';
     let timer;
     const clearNote = () => {
         if (!AppState.isGuidedMode) return;
@@ -176,8 +177,8 @@ export function processPassiveLearningAndAdvance() {
         if (_xrayContEl) {
             let maxDb = -150;
             let maxSnr = 0;
+            const hBase = sabIdx(19, 800);
             for (let i = 0; i < 12; i++) {
-                const hBase = sabIdx(19, 800);
                 const hDb = Globals.uiF32[hBase + i * 4 + 1];
                 const hSnr = Globals.uiF32[hBase + i * 4 + 2] || 0;
                 const d = Number.isFinite(hDb) ? hDb : -150;
@@ -272,7 +273,8 @@ export function processPassiveLearningAndAdvance() {
                 targetDisp.style.color = 'var(--frozen)';
             }
         } else if (targetDisp) {
-            const stretchSlice = Globals.uiF32 ? Globals.uiF32.subarray(200, 328) : null;
+            const stBase = sabIdx(6, 200);
+            const stretchSlice = Globals.uiF32 ? Globals.uiF32.subarray(stBase, stBase + 128) : null;
             const chk = AcousticMath.getIntervalCheck(target, AppState.referencePitch, stretchSlice, AppState.fullTensionMap);
             if (chk) {
                 targetDisp.innerText = `CHK ${chk.type} ${chk.otherName}: ${chk.beatsHz.toFixed(1)} Hz`;
@@ -298,7 +300,7 @@ export function processPassiveLearningAndAdvance() {
             const deviation = Math.abs(bVal - existingB) / existingB;
             if (deviation > 0.25) {
                 isValidStrike = false;
-                if (xrayStatus && AppState.isAdvancedOpen) xrayStatus.innerText = 'REJECTED: INHARMONICITY JITTER (>25% DEVIATION)';
+                if (_xrayStatusEl && AppState.isAdvancedOpen) _xrayStatusEl.innerText = 'REJECTED: INHARMONICITY JITTER (>25% DEVIATION)';
             }
         }
 
@@ -464,13 +466,13 @@ export function loadSettings() {
     }
     AppState.stretchMultiplier = s.stretchMult;
 
-    ['gain', 'prom', 'clarity', 'subTol', 'bassSnr', 'strobe', 'grace', 'transThresh', 'trebleComp', 'envReset', 'nAtt', 'nRel', 'nHold', 'gAtt', 'gRel', 'conf', 'opLimit', 'stretchMult'].forEach((k, i) => {
+    [['gain', 3, 'x'], ['opLimit', 1, ' c'], ['stretchMult', 2, 'x']].forEach(([k, dec, unit]) => {
         const v = s[k];
         const sl = $(`${k}Slider`);
         if (sl) {
             sl.value = v;
             const sv = $(`${k}Val`);
-            if (sv) sv.innerText = (+v).toFixed([3, 2, 3, 2, 2, 3, 0, 1, 2, 1, 5, 4, 5, 3, 3, 0, 1, 2][i]) + ['x', ' dB', '', ' dB', ' dB', 'x', ' f', ' dB', 'x', ' s', '', '', '', '', '', ' f', ' c', 'x'][i];
+            if (sv) sv.innerText = (+v).toFixed(dec) + unit;
         }
     });
     if ($('pr-off')) updatePRUI();
@@ -485,23 +487,9 @@ export function saveSettings() {
     const r = refSl ? [432, 440, 442][+refSl.value] : AppState.referencePitch;
 
     const s = {
+        ...SettingsManager.defaults,
         gain: getV('gainSlider', 1.0),
-        prom: getV('promSlider', 12.0),
-        clarity: getV('claritySlider', 0.85),
-        subTol: getV('subTolSlider', 25.0),
-        bassSnr: getV('bassSnrSlider', 10.0),
-        strobe: getV('strobeSlider', 1.0),
-        grace: getV('graceSlider', 30),
-        transThresh: getV('transThreshSlider', 15.0),
-        trebleComp: getV('trebleCompSlider', 0.25),
-        envReset: getV('envResetSlider', 6.0),
         refPitch: r,
-        nAtt: getV('nAttSlider', 0.001),
-        nRel: getV('nRelSlider', 0.02),
-        nHold: getV('nHoldSlider', 0.0005),
-        gAtt: getV('gAttSlider', 0.02),
-        gRel: getV('gRelSlider', 0.15),
-        conf: getV('confSlider', 3),
         opLimit: getV('opLimitSlider', 25.0),
         stretchMult: getV('stretchMultSlider', 1.0),
         fps: AppState.isFpsEnabled,
@@ -604,7 +592,7 @@ export function closeOverlay(id) {
 }
 
 export function closeAllOverlays(except) {
-    ['inh-overlay', 'list-overlay', 'library-overlay'].forEach((id) => {
+    ['inh-overlay', 'list-overlay', 'library-overlay', 'temp-overlay'].forEach((id) => {
         if (id !== except) closeOverlay(id);
     });
     const menu = $('dropdown-menu');
@@ -647,7 +635,8 @@ export function toggleTempEditor(e) {
             `<label style="display:flex;justify-content:space-between;gap:6px;font-size:12px;">${n}<input id="ctemp-${i}" type="number" step="0.1" min="-50" max="50" value="${cur[i]}" style="width:62px;"></label>`
         ).join('');
     }
-    ov.classList.add('open');
+    closeAllOverlays('temp-overlay');
+    ov.classList.add('visible');
 }
 
 export function applyCustomTemp(e) {
@@ -870,10 +859,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if (target && target.classList && target.classList.contains('overlay') && target.classList.contains('visible')) {
                 target.classList.remove('visible');
             }
+            startHandler(e);
         });
         window.addEventListener('keydown', (e) => {
             if (e && e.key === 'Escape') closeAllOverlays();
         });
-        window.addEventListener('click', startHandler);
     }
 }
