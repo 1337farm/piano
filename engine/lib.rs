@@ -603,6 +603,54 @@ pub extern "C" fn calculate_optimal_curve() {
 }
 
 
+#[inline(always)]
+unsafe fn sum_sq_ring(ring_p: *const f32, start: usize, lo: usize, hi: usize, mask: usize) -> f32 {
+    #[cfg(target_feature = "simd128")]
+    {
+        use core::arch::wasm32::{
+            f32x4_add, f32x4_extract_lane, f32x4_mul, f32x4_splat, i32x4_eq, i32x4_splat,
+            u32x4_shr, v128_and, v128_andnot, v128_load, v128_or,
+        };
+        let v_exp_mask = i32x4_splat(0xFF);
+        let v_zero = i32x4_splat(0);
+        let v_max_exp = i32x4_splat(255);
+        let mut acc = f32x4_splat(0.0);
+        let mut i = lo;
+        while i + 3 < hi {
+            let idx = (start + i) & mask;
+            if idx + 3 <= mask {
+                let raw = v128_load(ring_p.add(idx).cast());
+                let exp = v128_and(u32x4_shr(raw, 23), v_exp_mask);
+                let bad = v128_or(i32x4_eq(exp, v_zero), i32x4_eq(exp, v_max_exp));
+                let s = v128_andnot(raw, bad);
+                acc = f32x4_add(acc, f32x4_mul(s, s));
+                i += 4;
+                continue;
+            }
+            break;
+        }
+        let mut sum = f32x4_extract_lane::<0>(acc)
+            + f32x4_extract_lane::<1>(acc)
+            + f32x4_extract_lane::<2>(acc)
+            + f32x4_extract_lane::<3>(acc);
+        while i < hi {
+            let s = scrub_f32(*ring_p.add((start + i) & mask));
+            sum += s * s;
+            i += 1;
+        }
+        return sum;
+    }
+    #[cfg(not(target_feature = "simd128"))]
+    {
+        let mut sum = 0.0f32;
+        for i in lo..hi {
+            let s = scrub_f32(*ring_p.add((start + i) & mask));
+            sum += s * s;
+        }
+        sum
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn prepare_frame(ring_head: i32) {
     unsafe {
@@ -612,16 +660,8 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
         let ring_p = (&raw const MEM.ring_buf).cast::<f32>();
 
         // Onset-aware right-aligned Hann windowing: read directly from ring_buf (zero 128 KB unroll copy).
-        let mut sq_new = 0.0f32;
-        for i in (FFT_SIZE - 2048)..FFT_SIZE {
-            let s = scrub_f32(*ring_p.add((start + i) & mask));
-            sq_new += s * s;
-        }
-        let mut sq_prev = 0.0f32;
-        for i in (FFT_SIZE - 6144)..(FFT_SIZE - 2048) {
-            let s = scrub_f32(*ring_p.add((start + i) & mask));
-            sq_prev += s * s;
-        }
+        let sq_new = sum_sq_ring(ring_p, start, FFT_SIZE - 2048, FFT_SIZE, mask);
+        let sq_prev = sum_sq_ring(ring_p, start, FFT_SIZE - 6144, FFT_SIZE - 2048, mask);
         let mean_sq_new = sq_new * (1.0 / 2048.0);
         let mean_sq_prev = sq_prev * (1.0 / 4096.0);
         // Zero-cost silence gate: reuse sq_new/sq_prev over the newest 6144 samples,
