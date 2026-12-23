@@ -664,6 +664,52 @@ fn perform_fft() {
             let w3i_3 = w1r_3 * w2i_3 + w1i_3 * w2r_3;
 
 
+            #[cfg(target_feature = "simd128")]
+            {
+                use core::arch::wasm32::{f32x4, f32x4_add, f32x4_mul, f32x4_sub, v128_load, v128_store};
+                let w1r = f32x4(1.0, w1r_1, w1r_2, w1r_3);
+                let w1i = f32x4(0.0, w1i_1, w1i_2, w1i_3);
+                let w2r = f32x4(1.0, w2r_1, w2r_2, w2r_3);
+                let w2i = f32x4(0.0, w2i_1, w2i_2, w2i_3);
+                let w3r = f32x4(1.0, w3r_1, w3r_2, w3r_3);
+                let w3i = f32x4(0.0, w3i_1, w3i_2, w3i_3);
+                let mut i = 0usize;
+                while i < HALF_FFT {
+                    let t0r = v128_load(fft_re.add(i) as *const _);
+                    let t0i = v128_load(fft_im.add(i) as *const _);
+                    let x1r = v128_load(fft_re.add(i + 4) as *const _);
+                    let x1i = v128_load(fft_im.add(i + 4) as *const _);
+                    let x2r = v128_load(fft_re.add(i + 8) as *const _);
+                    let x2i = v128_load(fft_im.add(i + 8) as *const _);
+                    let x3r = v128_load(fft_re.add(i + 12) as *const _);
+                    let x3i = v128_load(fft_im.add(i + 12) as *const _);
+                    let t1r = f32x4_sub(f32x4_mul(w1r, x1r), f32x4_mul(w1i, x1i));
+                    let t1i = f32x4_add(f32x4_mul(w1r, x1i), f32x4_mul(w1i, x1r));
+                    let t2r = f32x4_sub(f32x4_mul(w2r, x2r), f32x4_mul(w2i, x2i));
+                    let t2i = f32x4_add(f32x4_mul(w2r, x2i), f32x4_mul(w2i, x2r));
+                    let t3r = f32x4_sub(f32x4_mul(w3r, x3r), f32x4_mul(w3i, x3i));
+                    let t3i = f32x4_add(f32x4_mul(w3r, x3i), f32x4_mul(w3i, x3r));
+                    let a0r = f32x4_add(t0r, t2r);
+                    let a0i = f32x4_add(t0i, t2i);
+                    let a1r = f32x4_sub(t0r, t2r);
+                    let a1i = f32x4_sub(t0i, t2i);
+                    let b0r = f32x4_add(t1r, t3r);
+                    let b0i = f32x4_add(t1i, t3i);
+                    let b1r = f32x4_sub(t1r, t3r);
+                    let b1i = f32x4_sub(t1i, t3i);
+                    v128_store(fft_re.add(i) as *mut _, f32x4_add(a0r, b0r));
+                    v128_store(fft_im.add(i) as *mut _, f32x4_add(a0i, b0i));
+                    v128_store(fft_re.add(i + 8) as *mut _, f32x4_sub(a0r, b0r));
+                    v128_store(fft_im.add(i + 8) as *mut _, f32x4_sub(a0i, b0i));
+                    v128_store(fft_re.add(i + 4) as *mut _, f32x4_add(a1r, b1i));
+                    v128_store(fft_im.add(i + 4) as *mut _, f32x4_sub(a1i, b1r));
+                    v128_store(fft_re.add(i + 12) as *mut _, f32x4_sub(a1r, b1i));
+                    v128_store(fft_im.add(i + 12) as *mut _, f32x4_add(a1i, b1r));
+                    i += 16;
+                }
+            }
+            #[cfg(not(target_feature = "simd128"))]
+            {
             let mut i = 0usize;
             while i < HALF_FFT {
                 // j = 0 (all twiddles 1)
@@ -704,6 +750,7 @@ fn perform_fft() {
                 bfly16!(2, w1r_2, w1i_2, w2r_2, w2i_2, w3r_2, w3i_2);
                 bfly16!(3, w1r_3, w1i_3, w2r_3, w2i_3, w3r_3, w3i_3);
                 i += 16;
+            }
             }
         }
 
