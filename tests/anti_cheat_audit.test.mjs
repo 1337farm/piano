@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -208,9 +209,11 @@ await test('gain invariance: real C4.wav & A4.wav at -6 dB, -12 dB, -18 dB', asy
 });
 
 await test('unseen augmentation seeds generalization (3 fresh seeds × 60 trials >= 90% each)', () => {
+  const corpusDir = path.join(ROOT, 'tests', 'corpus');
+  const dirArg = existsSync(corpusDir) ? corpusDir : path.join(ROOT, 'tests', 'samples');
   const seeds = ['0x12345678', '0xDEADC0DE', '0xBEEFCAFE'];
   for (const seed of seeds) {
-    const r = spawnSync('node', [path.join(ROOT, 'tests', 'augment_stress.test.mjs'), '--trials', '60', '--seed', seed], { encoding: 'utf8' });
+    const r = spawnSync('node', [path.join(ROOT, 'tests', 'augment_stress.test.mjs'), '--trials', '60', '--seed', seed, '--dir', dirArg], { encoding: 'utf8' });
     assert.equal(r.status, 0, `augment_stress failed for seed ${seed}: ${r.stderr}`);
     const m = r.stdout.match(/OVERALL AUGMENTED:\s+(\d+)\/(\d+)\s+\(([\d.]+)%\)/);
     assert.ok(m, `Could not parse output for seed ${seed}`);
