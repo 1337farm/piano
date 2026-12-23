@@ -100,6 +100,8 @@ struct EngineConfig {
     hop_samples: i32,
     locked_midi: i32,
     locked_range_cents: f32,
+    freeze_enabled: bool,
+    float_cents: f32,
     initialized: bool,
 }
 
@@ -131,6 +133,8 @@ static mut CFG: EngineConfig = EngineConfig {
     hop_samples: 256,
     locked_midi: 0,
     locked_range_cents: 85.0,
+    freeze_enabled: false,
+    float_cents: 0.0,
     initialized: false,
 };
 
@@ -286,6 +290,8 @@ pub extern "C" fn init() {
         CFG.hop_samples = 256;
         CFG.locked_midi = 0;
         CFG.locked_range_cents = 85.0;
+        CFG.freeze_enabled = false;
+        CFG.float_cents = 0.0;
         CFG.initialized = true;
     }
 }
@@ -323,6 +329,17 @@ pub extern "C" fn init() {
         let rc = scrub_f32(range_cents);
         CFG.locked_range_cents = if rc >= 25.0 && rc <= 300.0 { rc } else { 85.0 };
     }
+}
+/// Indicator Freeze: when enabled (1), holds the last locked reading in `MEM.stats`
+/// instead of clearing on silence/decay so the tuner can inspect the reading hands-free.
+#[no_mangle] pub extern "C" fn set_freeze(enabled: i32) {
+    unsafe { CFG.freeze_enabled = enabled != 0; }
+}
+/// Float the Pitch: applies a temporary global cents offset (clamped [-100, +100]) to
+/// target pitch without mutating `ref_pitch` or the saved stretch curve.
+#[no_mangle] pub extern "C" fn set_float_offset(cents: f32) {
+    let c = scrub_f32(cents);
+    unsafe { CFG.float_cents = if c >= -100.0 && c <= 100.0 { c } else { 0.0 }; }
 }
 #[no_mangle] pub extern "C" fn set_temperament_offset(note_idx: i32, cents: f32) {
     if note_idx >= 0 && note_idx < 12 { unsafe { MEM.temperament[note_idx as usize] = scrub_f32(cents); } }
@@ -1285,6 +1302,9 @@ fn est_piano_b(freq: f32) -> f32 {
 #[inline(never)]
 fn reset_no_lock() -> i32 {
     unsafe {
+        if CFG.freeze_enabled && MEM.stats[7].to_bits() >= 2 {
+            return MEM.stats[7].to_bits() as i32;
+        }
         MEM.stats[0] = 0.0;
         MEM.stats[1] = 0.0;
         MEM.stats[2] = 0.0;
@@ -2123,7 +2143,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             }
         }
         let et_hz = CFG.ref_pitch * exp2_f32(((midi as f32) - 69.0) / 12.0);
-        let target_hz = et_hz * exp2_f32(MEM.stretch[midi as usize] / 1200.0);
+        let target_hz = et_hz * exp2_f32((MEM.stretch[midi as usize] + CFG.float_cents) / 1200.0);
         let cents = 1200.0 * log2_sym(locked_pitch / target_hz);
 
 
