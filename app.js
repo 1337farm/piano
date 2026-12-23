@@ -13,7 +13,7 @@ import * as CRM from './crm.js';
 import { AcousticMath, TensionMath, InharmonicityMath, GraphMath, UiPhysics, Watchdog } from './math.js';
 import { $, sp, noteNames, handleTwoClickConfirm, showInfoToast, showEngineAlert } from './utils.js';
 import { AppState, Globals, SettingsManager, Temperaments } from './state.js';
-import { syncSettingsToWasm, syncTensionToWasm, interpolateTensionMap, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth } from './wasm.js';
+import { syncSettingsToWasm, syncTensionToWasm, interpolateTensionMap, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth, sabIdx } from './wasm.js';
 import { spawnWorker, startSystem, stopAudio, tickMain, startDoorbellListener } from './audio.js';
 import { refreshCanvasElements, updateMaestroUI, drawGraph, drawInhGraph, updateChecklistUI, updateGuidedUI } from './render.js';
 import { StorageDB, StorageCache, syncChannel } from './storage.js';
@@ -139,12 +139,13 @@ let _lastXrayStatus = '';
 export function processPassiveLearningAndAdvance() {
     if (!Globals.uiF32 || !Globals.uiI32) return;
 
-    const rawPitch = Globals.uiF32[0] || 0;
-    const confidence = Globals.uiF32[2] || 0;
-    const snr = Globals.uiF32[4] || 0;
-    const bVal = Globals.uiF32[5] || 0;
-    const startupFrames = Globals.uiI32[6] || 0;
-    const status = Globals.uiI32[7] || 0;
+    const s = sabIdx(1, 0);
+    const rawPitch = Globals.uiF32[s] || 0;
+    const confidence = Globals.uiF32[s + 2] || 0;
+    const snr = Globals.uiF32[s + 4] || 0;
+    const bVal = Globals.uiF32[s + 5] || 0;
+    const startupFrames = Globals.uiI32[s + 6] || 0;
+    const status = Globals.uiI32[s + 7] || 0;
 
     if (!_telEl && typeof document !== 'undefined') _telEl = $('telemetry-overlay');
     if (_telEl) {
@@ -156,7 +157,7 @@ export function processPassiveLearningAndAdvance() {
             if (_lastTelColor !== '#ffcc00') { _telEl.style.color = '#ffcc00'; _lastTelColor = '#ffcc00'; }
         } else if (Globals.activeSource) {
             const confPct = Math.min(100, Math.max(0, confidence * 10)).toFixed(0);
-            const unisonWidth = Number.isFinite(Globals.uiF32[11]) ? Globals.uiF32[11] : 0;
+            const unisonWidth = Number.isFinite(Globals.uiF32[s + 11]) ? Globals.uiF32[s + 11] : 0;
             const uniTag = unisonWidth >= 1.5 ? ` | UNI: ${unisonWidth.toFixed(1)}c!` : ` | UNI: ${unisonWidth.toFixed(1)}c`;
             const txt = `[TELEMETRY] PITCH: ${rawPitch.toFixed(1)}Hz | SNR: ${snr.toFixed(1)}dB | FIT: ${confPct}%${uniTag} | GEAR: ${AppState.strobeGear}x`;
             const col = status > 0 ? 'var(--calibrated-notes, #00ff00)' : '#ffcc00';
@@ -176,8 +177,9 @@ export function processPassiveLearningAndAdvance() {
             let maxDb = -150;
             let maxSnr = 0;
             for (let i = 0; i < 12; i++) {
-                const hDb = Globals.uiF32[800 + i * 4 + 1];
-                const hSnr = Globals.uiF32[800 + i * 4 + 2] || 0;
+                const hBase = sabIdx(19, 800);
+                const hDb = Globals.uiF32[hBase + i * 4 + 1];
+                const hSnr = Globals.uiF32[hBase + i * 4 + 2] || 0;
                 const d = Number.isFinite(hDb) ? hDb : -150;
                 _xrayDbs[i] = d;
                 if (d > maxDb) maxDb = d;
@@ -239,7 +241,7 @@ export function processPassiveLearningAndAdvance() {
         // Globals.uiF32[200 + target] (WASM MEM.stretch[target]) already includes the active
         // temperament offset; compute directly from ET so temperament is never double-counted.
         const etPitch = AppState.referencePitch * Math.pow(2, (target - 69) / 12);
-        const stretchCents = Globals.uiF32[200 + target] || 0;
+        const stretchCents = Globals.uiF32[sabIdx(6, 200) + target] || 0;
         const finalTarget = etPitch * Math.pow(2, stretchCents / 1200);
 
         let overpullCents = 0;
@@ -260,7 +262,7 @@ export function processPassiveLearningAndAdvance() {
                 const km = Number(kStr);
                 if (km >= 21 && km <= 108 && pHz > 10) {
                     const kEt = AppState.referencePitch * Math.pow(2, (km - 69) / 12);
-                    const kTgt = kEt * Math.pow(2, (Globals.uiF32[200 + km] || 0) / 1200);
+                    const kTgt = kEt * Math.pow(2, (Globals.uiF32[sabIdx(6, 200) + km] || 0) / 1200);
                     secDeficits[km] = 1200 * Math.log2(pHz / kTgt);
                 }
             }

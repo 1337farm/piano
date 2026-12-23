@@ -7,6 +7,7 @@
 // Layer 2 module: Canvas / Strobe / Graph rendering (strictly no app.js import)
 // Preserves Dan's organic 0.11344 needle easing physics.
 import { AppState, Globals } from './state.js';
+import { sabIdx } from './wasm.js';
 import { GraphMath, UiPhysics } from './math.js';
 import { $, midiToName } from './utils.js';
 
@@ -36,13 +37,14 @@ export function refreshCanvasElements() {
 
 export function updateMaestroUI() {
     if (!Globals.uiF32 || !Globals.uiI32) return;
-    const pitch = Globals.uiF32[0] || 0;
-    const cents = Globals.uiF32[1] || 0;
-    const midi = Globals.uiI32[3] || 0;
-    const status = Globals.uiI32[7] || 0;
-    const pllRe = Number.isFinite(Globals.uiF32[8]) ? Globals.uiF32[8] : 1;
-    const pllIm = Number.isFinite(Globals.uiF32[9]) ? Globals.uiF32[9] : 0;
-    const unisonWidth = Number.isFinite(Globals.uiF32[11]) ? Globals.uiF32[11] : 0;
+    const s = sabIdx(1, 0);
+    const pitch = Globals.uiF32[s] || 0;
+    const cents = Globals.uiF32[s + 1] || 0;
+    const midi = Globals.uiI32[s + 3] || 0;
+    const status = Globals.uiI32[s + 7] || 0;
+    const pllRe = Number.isFinite(Globals.uiF32[s + 8]) ? Globals.uiF32[s + 8] : 1;
+    const pllIm = Number.isFinite(Globals.uiF32[s + 9]) ? Globals.uiF32[s + 9] : 0;
+    const unisonWidth = Number.isFinite(Globals.uiF32[s + 11]) ? Globals.uiF32[s + 11] : 0;
 
     // Organic 0.11344 needle easing
     if (status > 0 && pitch > 10) {
@@ -195,7 +197,7 @@ export function drawGraph() {
 
     const stretchSlice = [];
     for (let m = 21; m <= 108; m++) {
-        stretchSlice.push(Globals.uiF32 ? (Globals.uiF32[200 + m] || 0) : 0);
+        stretchSlice.push(Globals.uiF32 ? (Globals.uiF32[sabIdx(6, 200) + m] || 0) : 0);
     }
     const maxCents = GraphMath.getMaxCents(stretchSlice, 30);
 

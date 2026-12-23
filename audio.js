@@ -9,7 +9,7 @@
 import { AppState, Globals } from './state.js';
 import { Watchdog } from './math.js';
 import { $, showInfoToast } from './utils.js';
-import { syncSettingsToWasm, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth } from './wasm.js';
+import { syncSettingsToWasm, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth, sabIdx, UI_SAB_BYTES } from './wasm.js';
 import { refreshCanvasElements, updateMaestroUI, drawGraph } from './render.js';
 
 let cachedTelEl = null;
@@ -61,12 +61,14 @@ export function startDoorbellListener(onDataVersion) {
     let active = true;
     // Independent version cursor so 60 Hz rAF tickMain can never steal a frame
     // and suppress onDataVersion (telemetry, calibration, pitch-raise, auto-advance).
-    let lastDoorbellVer = Atomics.load(Globals.uiI32, 100);
+    const dVer = () => sabIdx(2, 100);
+    const dBell = () => sabIdx(3, 101);
+    let lastDoorbellVer = Atomics.load(Globals.uiI32, dVer());
 
     const listen = async () => {
         while (active && Globals.uiI32) {
             if (typeof Atomics.waitAsync === 'function') {
-                const res = Atomics.waitAsync(Globals.uiI32, 101, 0);
+                const res = Atomics.waitAsync(Globals.uiI32, dBell(), 0);
                 if (res.async) await res.value;
             } else {
                 await new Promise((r) => setTimeout(r, 16));
@@ -94,8 +96,9 @@ export function startDoorbellListener(onDataVersion) {
     return () => {
         active = false;
         if (Globals.uiI32) {
-            Atomics.store(Globals.uiI32, 101, 1);
-            Atomics.notify(Globals.uiI32, 101, 1);
+            const bIdx = dBell();
+            Atomics.store(Globals.uiI32, bIdx, 1);
+            Atomics.notify(Globals.uiI32, bIdx, 1);
         }
     };
 }
@@ -105,8 +108,8 @@ export function spawnWorker(sampleRate = 44100) {
         if (typeof SharedArrayBuffer === 'undefined') {
             return reject(new Error('SharedArrayBuffer unavailable. Enable COOP/COEP headers.'));
         }
-        // 4 KB UI SAB covers control registers (0..752) + harmonic X-ray buffer (800..847)
-        Globals.uiSab = new SharedArrayBuffer(4 * 1024);
+        // Exact packed RSAB v1 UI SAB size (19 live slots, 0B padding, -65.4% vs legacy 4 KB)
+        Globals.uiSab = new SharedArrayBuffer(UI_SAB_BYTES);
         Globals.uiI32 = new Int32Array(Globals.uiSab);
         Globals.uiF32 = new Float32Array(Globals.uiSab);
         Globals.ringSab = new SharedArrayBuffer(64 + 65536 * 4);
@@ -213,14 +216,14 @@ export function tickMain(now = performance.now()) {
     Globals.loopFrameId = null;
     let needsAnim = false;
     if (Globals.uiI32 && Globals.uiF32) {
-        const frameVer = Atomics.load(Globals.uiI32, 100);
+        const frameVer = Atomics.load(Globals.uiI32, sabIdx(2, 100));
         if (frameVer !== Globals.lastUiFrame) {
             Globals.lastUiFrame = frameVer;
             Globals.workerFramesCompleted++;
             Globals.workerWatchdogTime = now;
         }
 
-        const curveVer = Atomics.exchange(Globals.uiI32, 102, 0);
+        const curveVer = Atomics.exchange(Globals.uiI32, sabIdx(4, 102), 0);
         if (curveVer > 0 && curveVer !== Globals.lastCurveVersion) {
             Globals.lastCurveVersion = curveVer;
             Globals.forceGraphRedraw = true;

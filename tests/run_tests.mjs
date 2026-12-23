@@ -468,7 +468,7 @@ await test('remediation regressions: server traversal, worker zero params, Haver
   assert.ok(Number.isFinite(getDistance(0, 0, 0, 180)), 'antipodal Haversine returns finite distance');
 
   const renderSrc = await fs.readFile(path.join(ROOT, 'render.js'), 'utf8');
-  assert.ok(renderSrc.includes('Number.isFinite(Globals.uiF32[8])'), 'pllRe === 0 preserved at 90 deg phase');
+  assert.ok(renderSrc.includes('Number.isFinite(Globals.uiF32[s + 8])'), 'pllRe === 0 preserved at 90 deg phase');
 });
 
 await test('unison_width metric (stats[11]) & worker/SAB stretchMultiplier + tension cmd=3 wiring', async () => {
@@ -557,9 +557,9 @@ await test('init() ring zeroing, sub-52 Hz rumble gate vs A0 pure sine, CFG.prom
 
   // 4. app.js telemetry formats unison_width (UNI:) and render.js draws unison spread arc
   const appSrc = await fs.readFile(path.join(ROOT, 'app.js'), 'utf8');
-  assert.ok(appSrc.includes('Globals.uiF32[11]') && appSrc.includes('UNI:'), 'app.js telemetry displays live unison_width');
+  assert.ok(appSrc.includes('Globals.uiF32[s + 11]') && appSrc.includes('UNI:'), 'app.js telemetry displays live unison_width');
   const renderSrc = await fs.readFile(path.join(ROOT, 'render.js'), 'utf8');
-  assert.ok(renderSrc.includes('Globals.uiF32[11]') && renderSrc.includes('unisonWidth >= 1.0'), 'render.js renders live unison spread arc');
+  assert.ok(renderSrc.includes('Globals.uiF32[s + 11]') && renderSrc.includes('unisonWidth >= 1.0'), 'render.js renders live unison spread arc');
 });
 
 await test('cumulative Railsback curve physics, doorbell vs tickMain race immunity, and single-temperament math', async () => {
