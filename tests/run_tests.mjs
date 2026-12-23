@@ -1108,6 +1108,40 @@ await test('CUSTOM temperament persistence & [-50, +50] clamping', async () => {
   }
 });
 
+await test('startDoorbellListener uses RSAB v1 packed dVer/dBell without corrupting legacy indices 100/101', async () => {
+  const prevSab = GlobalsRef.uiSab;
+  const prevI32 = GlobalsRef.uiI32;
+  const prevF32 = GlobalsRef.uiF32;
+  const prevSlots = GlobalsRef.sabSlots;
+  const sab = new SharedArrayBuffer(1424);
+  const i32 = new Int32Array(sab);
+  const f32 = new Float32Array(sab);
+  // Real RSAB v1 packed indices: slot 2 (data_version)=12, slot 3 (doorbell)=13
+  GlobalsRef.uiSab = sab;
+  GlobalsRef.uiI32 = i32;
+  GlobalsRef.uiF32 = f32;
+  GlobalsRef.sabSlots = { 2: 12, 3: 13 };
+  // Put sentinel at legacy index 101 to verify it is NOT clobbered
+  i32[101] = 0x12345678;
+  let seenVer = -1;
+  const stop = audioMod.startDoorbellListener((v) => { seenVer = v; });
+  try {
+    Atomics.store(i32, 12, 7);
+    Atomics.store(i32, 13, 1);
+    Atomics.notify(i32, 13, 1);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(seenVer, 7, 'doorbell must fire onDataVersion with RSAB slot 2 value');
+    assert.equal(Atomics.load(i32, 13), 0, 'doorbell must re-arm RSAB slot 3 to 0');
+    assert.equal(i32[101], 0x12345678, 'legacy index 101 must remain untouched');
+  } finally {
+    stop();
+    GlobalsRef.uiSab = prevSab;
+    GlobalsRef.uiI32 = prevI32;
+    GlobalsRef.uiF32 = prevF32;
+    GlobalsRef.sabSlots = prevSlots;
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

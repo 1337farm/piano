@@ -76,9 +76,9 @@ export function startDoorbellListener(onDataVersion) {
             if (!active || !Globals.uiI32) break;
 
             // Re-arm doorbell BEFORE draining so concurrent worker writes never get missed
-            Atomics.store(Globals.uiI32, 101, 0);
+            Atomics.store(Globals.uiI32, dBell(), 0);
 
-            const ver = Atomics.load(Globals.uiI32, 100);
+            const ver = Atomics.load(Globals.uiI32, dVer());
             if (ver !== lastDoorbellVer) {
                 lastDoorbellVer = ver;
                 if (ver !== Globals.lastUiFrame) {
@@ -108,7 +108,7 @@ export function spawnWorker(sampleRate = 44100) {
         if (typeof SharedArrayBuffer === 'undefined') {
             return reject(new Error('SharedArrayBuffer unavailable. Enable COOP/COEP headers.'));
         }
-        // Exact packed RSAB v1 UI SAB size (19 live slots, 0B padding, -65.4% vs legacy 4 KB)
+        // Exact packed RSAB v1 UI SAB size (21 live slots, 0B padding, -65.2% vs legacy 4 KB)
         Globals.uiSab = new SharedArrayBuffer(UI_SAB_BYTES);
         Globals.uiI32 = new Int32Array(Globals.uiSab);
         Globals.uiF32 = new Float32Array(Globals.uiSab);

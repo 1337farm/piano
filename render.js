@@ -195,10 +195,8 @@ export function drawGraph() {
     ctx.lineTo(w, h / 2);
     ctx.stroke();
 
-    const stretchSlice = [];
-    for (let m = 21; m <= 108; m++) {
-        stretchSlice.push(Globals.uiF32 ? (Globals.uiF32[sabIdx(6, 200) + m] || 0) : 0);
-    }
+    const stBase = sabIdx(6, 200);
+    const stretchSlice = Globals.uiF32 ? Globals.uiF32.subarray(stBase + 21, stBase + 109) : new Float32Array(88);
     const maxCents = GraphMath.getMaxCents(stretchSlice, 30);
 
     ctx.strokeStyle = Globals.cachedColors.spline;
