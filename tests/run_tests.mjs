@@ -72,11 +72,6 @@ await test('noise floor initialized to -150 dB and Hann/trig tables bounded', ()
   assert.equal(noise[1000], -150.0);
   assert.equal(noise[16383], -150.0);
 
-  const hann = new Float32Array(mem.buffer, wasm.get_ptr_hann(), 16384);
-  assert.ok(Math.abs(hann[0]) < 1e-5, 'Hann[0] ~ 0');
-  assert.ok(Math.abs(hann[8192] - 0.5) < 1e-3, 'Hann[N/4] ~ 0.5');
-  assert.ok(Math.abs(hann[16383] - 1.0) < 1e-4, 'Hann[N/2-1] ~ 1');
-
   const cosT = new Float32Array(mem.buffer, wasm.get_ptr_cos(), 8193);
   assert.ok(Math.abs(cosT[0] - 1.0) < 1e-5, 'cos[0] ~ 1');
   assert.ok(Math.abs(cosT[8192]) < 1e-5, 'cos[N/4] ~ 0');

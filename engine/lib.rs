@@ -43,7 +43,6 @@ struct EngineMemory {
     fft_im: [f32; HALF_FFT],
     bitrev: [u16; Q4],
     cos_tbl: [f32; QUARTER_FFT + 1],
-    hann: [f32; HALF_FFT],
     b_curve: [f32; 128],
     temperament: [f32; 12],
     ring_buf: [f32; RING_SIZE],
@@ -64,7 +63,6 @@ static mut MEM: EngineMemory = EngineMemory {
     fft_im: [0.0; HALF_FFT],
     bitrev: [0; Q4],
     cos_tbl: [0.0; QUARTER_FFT + 1],
-    hann: [0.0; HALF_FFT],
     b_curve: [0.0; 128],
     temperament: [0.0; 12],
     ring_buf: [0.0; RING_SIZE],
@@ -239,7 +237,6 @@ fn sqrt_f32(x: f32) -> f32 {
 #[no_mangle] pub extern "C" fn get_ptr_fft_im() -> usize { unsafe { (&raw const MEM.fft_im) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_bitrev() -> usize { unsafe { (&raw const MEM.bitrev) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_cos() -> usize { unsafe { (&raw const MEM.cos_tbl) as usize } }
-#[no_mangle] pub extern "C" fn get_ptr_hann() -> usize { unsafe { (&raw const MEM.hann) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_b_curve() -> usize { unsafe { (&raw const MEM.b_curve) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_temperament() -> usize { unsafe { (&raw const MEM.temperament) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_ring_buf() -> usize { unsafe { (&raw const MEM.ring_buf) as usize } }
@@ -262,10 +259,7 @@ pub extern "C" fn init() {
             MEM.cos_tbl[k] = cos_f32(angle);
         }
         MEM.cos_tbl[QUARTER_FFT] = 0.0;
-        let h_step = 2.0 * PI / ((FFT_SIZE - 1) as f32);
-        for i in 0..HALF_FFT {
-            MEM.hann[i] = 0.5 * (1.0 - cos_f32((i as f32) * h_step));
-        }
+
         for i in 0..HALF_FFT {
             MEM.noise_floor[i] = -150.0;
             MEM.fft_mag[i] = -150.0;
@@ -558,7 +552,6 @@ fn perform_fft() {
         let ring = (&raw const MEM.ring_buf).cast::<f32>();
         let fstart = FRAME_START;
         let rmask = RING_SIZE - 1;
-        let hann = (&raw const MEM.hann).cast::<f32>();
         let cos_tbl = (&raw const MEM.cos_tbl).cast::<f32>();
         let tw_cos = |idx: usize| -> f32 {
             if idx <= QUARTER_FFT { *cos_tbl.add(idx) } else { -*cos_tbl.add(HALF_FFT - idx) }
@@ -584,15 +577,15 @@ fn perform_fft() {
             for k in 0..Q4 {
                 let r = *bitrev.add(k) as usize;
                 let i0 = k << 1;
-                // Symmetric half-table Hann window: indices < HALF_FFT direct, >= HALF_FFT mirrored.
-                let x0r = scrub_f32(*ring.add((fstart + i0) & rmask)) * *hann.add(i0);
-                let x0i = scrub_f32(*ring.add((fstart + i0 + 1) & rmask)) * *hann.add(i0 + 1);
-                let x1r = scrub_f32(*ring.add((fstart + i0 + S1) & rmask)) * *hann.add(i0 + S1);
-                let x1i = scrub_f32(*ring.add((fstart + i0 + S1 + 1) & rmask)) * *hann.add(i0 + S1 + 1);
-                let x2r = scrub_f32(*ring.add((fstart + i0 + S2) & rmask)) * *hann.add((FFT_SIZE - 1) - (i0 + S2));
-                let x2i = scrub_f32(*ring.add((fstart + i0 + S2 + 1) & rmask)) * *hann.add((FFT_SIZE - 1) - (i0 + S2 + 1));
-                let x3r = scrub_f32(*ring.add((fstart + i0 + S3) & rmask)) * *hann.add((FFT_SIZE - 1) - (i0 + S3));
-                let x3i = scrub_f32(*ring.add((fstart + i0 + S3 + 1) & rmask)) * *hann.add((FFT_SIZE - 1) - (i0 + S3 + 1));
+                // Exact periodic Hann computed branchlessly from quarter-wave cos_tbl (zero 64 KB table).
+                let x0r = scrub_f32(*ring.add((fstart + i0) & rmask)) * (0.5 * (1.0 - *cos_tbl.add(i0)));
+                let x0i = scrub_f32(*ring.add((fstart + i0 + 1) & rmask)) * (0.5 * (1.0 - *cos_tbl.add(i0 + 1)));
+                let x1r = scrub_f32(*ring.add((fstart + i0 + S1) & rmask)) * (0.5 * (1.0 + *cos_tbl.add(HALF_FFT - (i0 + S1))));
+                let x1i = scrub_f32(*ring.add((fstart + i0 + S1 + 1) & rmask)) * (0.5 * (1.0 + *cos_tbl.add(HALF_FFT - (i0 + S1 + 1))));
+                let x2r = scrub_f32(*ring.add((fstart + i0 + S2) & rmask)) * (0.5 * (1.0 + *cos_tbl.add((i0 + S2) - HALF_FFT)));
+                let x2i = scrub_f32(*ring.add((fstart + i0 + S2 + 1) & rmask)) * (0.5 * (1.0 + *cos_tbl.add((i0 + S2 + 1) - HALF_FFT)));
+                let x3r = scrub_f32(*ring.add((fstart + i0 + S3) & rmask)) * (0.5 * (1.0 - *cos_tbl.add(FFT_SIZE - (i0 + S3))));
+                let x3i = scrub_f32(*ring.add((fstart + i0 + S3 + 1) & rmask)) * (0.5 * (1.0 - *cos_tbl.add(FFT_SIZE - (i0 + S3 + 1))));
 
                 let a0r = x0r + x2r;
                 let a0i = x0i + x2i;
@@ -636,8 +629,8 @@ fn perform_fft() {
                 let j0 = i2 - pad;
                 let h0_idx = (((j0 as f32) * ratio) as usize).min(FFT_SIZE - 1);
                 let h1_idx = ((((j0 + 1) as f32) * ratio) as usize).min(FFT_SIZE - 1);
-                let w0 = *hann.add(if h0_idx < HALF_FFT { h0_idx } else { FFT_SIZE - 1 - h0_idx });
-                let w1 = *hann.add(if h1_idx < HALF_FFT { h1_idx } else { FFT_SIZE - 1 - h1_idx });
+                let w0 = 0.5 * (1.0 - tw_cos(if h0_idx < HALF_FFT { h0_idx } else { FFT_SIZE - 1 - h0_idx }));
+                let w1 = 0.5 * (1.0 - tw_cos(if h1_idx < HALF_FFT { h1_idx } else { FFT_SIZE - 1 - h1_idx }));
                 *fft_re.add(rev) = scrub_f32(*ring.add((fstart + i2) & rmask)) * w0;
                 *fft_im.add(rev) = scrub_f32(*ring.add((fstart + i2 + 1) & rmask)) * w1;
             }
