@@ -4,7 +4,7 @@ Precision browser-based piano tuning workbench powered by a bare-metal Rust WebA
 
 ## Architecture & Key Features
 
-- **Bare-Metal Rust WASM DSP (`engine/lib.rs` -> `engine.wasm` 37.6 KB MVP `0.193 ms/frame` / optional `engine.simd.wasm` 42.1 KB, 1.87× faster corpus)**
+- **Bare-Metal Rust WASM DSP (`engine/lib.rs` -> `engine.wasm` 37.3 KB MVP `0.030 ms` idle / optional `engine.simd.wasm` 41.9 KB, 1.8× faster corpus)**
   - 32,768-point Hann-windowed real-input FFT (computed via 16,384-point complex FFT + O(N/2) unpack, `1.346 Hz/bin`) with sqrt-free power-to-dB, parabolic sub-bin refinement, unison spectral-width tracking (`stats[11]`), and branchless NaN/subnormal float scrubbing.
   - **88-Key Dual-$B$ Inharmonic Template Bank**: Evaluates grand and upright inharmonicity priors across the keyboard, handling weak/absent bass fundamentals even when partials #12–#24 dominate (uprights & studio pianos), plus midrange sub-fundamental detection (`820–1400 Hz`) and high-treble (`>1800 Hz`) prominence compensation.
   - **Singular Harmonic Fallback**: Locks directly to the fundamental with $B = 0.0$ when fewer than 2 valid harmonics are present (pure sine waves, extreme treble `A7`/`C8`).

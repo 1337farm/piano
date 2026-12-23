@@ -449,14 +449,14 @@ pub extern "C" fn calculate_optimal_curve() {
         for m in 21..=108 {
             let mut dg = 0.0f32;
             let mut rh = 0.0f32;
-            if m <= 96  && w12[m] > 0.0 { dg += w12[m]; rh -= w12[m] * d12[m]; }
-            if m <= 89  && w19[m] > 0.0 { dg += w19[m]; rh -= w19[m] * d19[m]; }
-            if m <= 84  && w24[m] > 0.0 { dg += w24[m]; rh -= w24[m] * d24[m]; }
-            if m <= 101 && w7[m]  > 0.0 { dg += w7[m];  rh -= w7[m]  * d7[m]; }
-            if m >= 33 && w12[m - 12] > 0.0 { dg += w12[m - 12]; rh += w12[m - 12] * d12[m - 12]; }
-            if m >= 40 && w19[m - 19] > 0.0 { dg += w19[m - 19]; rh += w19[m - 19] * d19[m - 19]; }
-            if m >= 45 && w24[m - 24] > 0.0 { dg += w24[m - 24]; rh += w24[m - 24] * d24[m - 24]; }
-            if m >= 28 && w7[m - 7]   > 0.0 { dg += w7[m - 7];   rh += w7[m - 7]   * d7[m - 7]; }
+            if m <= 96  { dg += w12[m]; rh -= w12[m] * d12[m]; }
+            if m <= 89  { dg += w19[m]; rh -= w19[m] * d19[m]; }
+            if m <= 84  { dg += w24[m]; rh -= w24[m] * d24[m]; }
+            if m <= 101 { dg += w7[m];  rh -= w7[m]  * d7[m]; }
+            if m >= 33 { dg += w12[m - 12]; rh += w12[m - 12] * d12[m - 12]; }
+            if m >= 40 { dg += w19[m - 19]; rh += w19[m - 19] * d19[m - 19]; }
+            if m >= 45 { dg += w24[m - 24]; rh += w24[m - 24] * d24[m - 24]; }
+            if m >= 28 { dg += w7[m - 7];   rh += w7[m - 7]   * d7[m - 7]; }
             if m > 21  { dg += lam_s; }
             if m < 108 { dg += lam_s; }
             diag[m] = dg.max(1e-6);
@@ -468,14 +468,14 @@ pub extern "C" fn calculate_optimal_curve() {
             for m in 21..=108 {
                 if m == 69 { x[69] = 0.0; continue; }
                 let mut sum = rhs[m];
-                if m <= 96  && w12[m] > 0.0 { sum += w12[m] * x[m + 12]; }
-                if m <= 89  && w19[m] > 0.0 { sum += w19[m] * x[m + 19]; }
-                if m <= 84  && w24[m] > 0.0 { sum += w24[m] * x[m + 24]; }
-                if m <= 101 && w7[m]  > 0.0 { sum += w7[m]  * x[m + 7]; }
-                if m >= 33 && w12[m - 12] > 0.0 { sum += w12[m - 12] * x[m - 12]; }
-                if m >= 40 && w19[m - 19] > 0.0 { sum += w19[m - 19] * x[m - 19]; }
-                if m >= 45 && w24[m - 24] > 0.0 { sum += w24[m - 24] * x[m - 24]; }
-                if m >= 28 && w7[m - 7]   > 0.0 { sum += w7[m - 7]   * x[m - 7]; }
+                if m <= 96  { sum += w12[m] * x[m + 12]; }
+                if m <= 89  { sum += w19[m] * x[m + 19]; }
+                if m <= 84  { sum += w24[m] * x[m + 24]; }
+                if m <= 101 { sum += w7[m]  * x[m + 7]; }
+                if m >= 33 { sum += w12[m - 12] * x[m - 12]; }
+                if m >= 40 { sum += w19[m - 19] * x[m - 19]; }
+                if m >= 45 { sum += w24[m - 24] * x[m - 24]; }
+                if m >= 28 { sum += w7[m - 7]   * x[m - 7]; }
                 if m > 21  { sum += lam_s * x[m - 1]; }
                 if m < 108 { sum += lam_s * x[m + 1]; }
                 let x_gs = sum / diag[m];
@@ -532,6 +532,17 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
         }
         let mean_sq_new = sq_new * (1.0 / 2048.0);
         let mean_sq_prev = sq_prev * (1.0 / 4096.0);
+        // Zero-cost silence gate: reuse sq_new/sq_prev over the newest 6144 samples,
+        // and only probe older samples (step 16 = 1664 reads) when the tail is silent.
+        let mut active_frame = (sq_new + sq_prev) >= 6.144e-7; // > -100 dBFS mean-sq
+        if !active_frame {
+            let mut k = 0usize;
+            while k < FFT_SIZE - 6144 {
+                if MEM.unroll[k].abs() >= 1.0e-5 { active_frame = true; break; }
+                k += 16;
+            }
+        }
+        LAST_FRAME_MAX_ABS = if active_frame { 1.0 } else { 0.0 };
         if CFG.onset_age >= 2 && mean_sq_new > 0.000064 && mean_sq_new > mean_sq_prev * 2.5 {
             CFG.onset_age = 0;
         }
@@ -1006,6 +1017,7 @@ fn perform_fft() {
     }
 }
 
+static mut LAST_FRAME_MAX_ABS: f32 = 0.0;
 static mut LAST_UNPACK_HI: usize = 0;
 static mut LAST_NEEDED_HI: usize = 0;
 static mut LAST_NORM_DB: f32 = -84.288398;
@@ -1222,6 +1234,11 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
     unsafe {
         if !CFG.initialized { init(); }
         prepare_frame(ring_head);
+        // Silence-gate fast path: skip FFT, unpack, and peak scan on dead silence (< -100 dBFS).
+        if LAST_FRAME_MAX_ABS < 1.0e-5 {
+            CFG.startup_frames += 1;
+            return reset_no_lock();
+        }
         perform_fft();
 
 
