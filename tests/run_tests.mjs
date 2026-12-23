@@ -1142,6 +1142,36 @@ await test('startDoorbellListener uses RSAB v1 packed dVer/dBell without corrupt
   }
 });
 
+await test('syncSettingsToWasm populates RSAB slot 9 (dsp_params) defaults without DOM sliders', () => {
+  const prevSab = GlobalsRef.uiSab;
+  const prevI32 = GlobalsRef.uiI32;
+  const prevF32 = GlobalsRef.uiF32;
+  const prevSlots = GlobalsRef.sabSlots;
+  const prevReady = GlobalsRef.isWorkerReady;
+  const sab = new SharedArrayBuffer(1424);
+  const i32 = new Int32Array(sab);
+  const f32 = new Float32Array(sab);
+  GlobalsRef.uiSab = sab;
+  GlobalsRef.uiI32 = i32;
+  GlobalsRef.uiF32 = f32;
+  GlobalsRef.sabSlots = { 5: 15, 7: 155, 8: 156, 9: 157, 10: 170, 11: 171, 12: 172, 13: 173, 20: 354, 21: 355 };
+  GlobalsRef.isWorkerReady = true;
+  try {
+    appMod.syncSettingsToWasm();
+    assert.equal(Atomics.load(i32, 155), 1, 'settings_ver must increment to 1');
+    assert.equal(f32[157 + 0], 12.0, 'prominence default must be 12.0 (not 0)');
+    assert.ok(Math.abs(f32[157 + 1] - 0.85) < 1e-5, 'clarity default must be 0.85');
+    assert.ok(Math.abs(f32[157 + 7] - 0.001) < 1e-6, 'nAtt default must be 0.001');
+    assert.equal(f32[157 + 12], 6.0, 'envReset default must be 6.0');
+  } finally {
+    GlobalsRef.uiSab = prevSab;
+    GlobalsRef.uiI32 = prevI32;
+    GlobalsRef.uiF32 = prevF32;
+    GlobalsRef.sabSlots = prevSlots;
+    GlobalsRef.isWorkerReady = prevReady;
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------

@@ -453,7 +453,7 @@ export function loadSettings() {
     if (AppState.isGuidedMode) updateGuidedUI();
 
     if ($('auto-advance-btn')) { $('auto-advance-btn').classList.toggle('active-frozen', AppState.isAutoAdvance); $('auto-advance-btn').innerText = AppState.isAutoAdvance ? 'AUTO-ADVANCE: ON' : 'AUTO-ADVANCE: OFF'; }
-    if ($('sampling-tier-btn')) { $('sampling-tier-btn').innerText = ['MAP: OFF', 'MAP: C-ANCHORS', 'MAP: STRUCTURAL', 'MAP: HD (88)'][AppState.samplingTier]; $('sampling-tier-btn').classList.toggle('active-adv', AppState.samplingTier > 0); }
+    if ($('sampling-tier-btn')) { $('sampling-tier-btn').innerText = ['MAP: OFF', 'MAP: QUICK-10', 'MAP: STRUCTURAL', 'MAP: HD (88)'][AppState.samplingTier]; $('sampling-tier-btn').classList.toggle('active-adv', AppState.samplingTier > 0); }
     if ($('gear-btn')) $('gear-btn').innerText = `GEAR: ${AppState.strobeGear}x`;
     if ($('temperament-btn')) { $('temperament-btn').innerText = 'TEMP: ' + Temperaments[AppState.temperamentIdx].name; $('temperament-btn').classList.toggle('active-frozen', AppState.temperamentIdx > 0); }
 
@@ -475,6 +475,9 @@ export function loadSettings() {
             if (sv) sv.innerText = (+v).toFixed(dec) + unit;
         }
     });
+    if ($('freeze-btn')) { $('freeze-btn').innerText = AppState.isFrozen ? 'FREEZE: ON' : 'FREEZE: OFF'; $('freeze-btn').classList.toggle('active-frozen', AppState.isFrozen); }
+    if ($('floatSlider')) $('floatSlider').value = AppState.floatCents || 0;
+    if ($('floatVal')) { const fc = AppState.floatCents || 0; $('floatVal').innerText = `${fc > 0 ? '+' : ''}${fc.toFixed(1)} c`; }
     if ($('pr-off')) updatePRUI();
     updateColorBtnUI();
     try { if (Globals.gainNode && $('gainSlider')) Globals.gainNode.gain.value = parseFloat($('gainSlider').value) || 1.0; } catch (e) {}
@@ -756,6 +759,8 @@ export function resetDefaults(e) {
     sp(e);
     handleTwoClickConfirm(e ? e.target : null, 'SURE?', 'RESET DEFAULTS', () => {
         const wf = { isGuided: AppState.isGuidedMode, guidedTarget: AppState.guidedTarget, prState: AppState.pitchRaiseState };
+        AppState.isFrozen = false;
+        AppState.floatCents = 0.0;
         StorageCache.remove('tunerSettings');
         loadSettings();
         AppState.isGuidedMode = wf.isGuided;

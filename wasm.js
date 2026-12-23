@@ -5,7 +5,7 @@
 // unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
 
 // Layer 1 module: strictly decoupled from app.js to prevent ES6 Circular Dependency Shadows
-import { AppState, Globals, Temperaments } from './state.js';
+import { AppState, Globals, SettingsManager, Temperaments } from './state.js';
 import { AcousticMath, TensionMath, InharmonicityMath } from './math.js';
 import { $ } from './utils.js';
 
@@ -82,9 +82,10 @@ export function syncSettingsToWasm() {
 
     _uiF32[sabIdx(8, 401)] = AppState.referencePitch;
 
+    const pBase = sabIdx(9, 406);
     ['prom', 'clarity', 'subTol', 'bassSnr', 'grace', 'transThresh', 'trebleComp', 'nAtt', 'nRel', 'nHold', 'gAtt', 'gRel', 'envReset'].forEach((k, i) => {
         const sl = $(`${k}Slider`);
-        if (sl) _uiF32[sabIdx(9, 406) + i] = +sl.value;
+        _uiF32[pBase + i] = sl ? +sl.value : SettingsManager.defaults[k];
     });
 
     _uiI32[sabIdx(10, 440)] = AppState.isPure12th ? 1 : 0;
