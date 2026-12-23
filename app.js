@@ -11,7 +11,7 @@
  */
 import * as CRM from './crm.js';
 import { AcousticMath, TensionMath, InharmonicityMath, GraphMath, UiPhysics, Watchdog } from './math.js';
-import { $, sp, M, noteNames, handleTwoClickConfirm, showInfoToast, getRgb, showEngineAlert } from './utils.js';
+import { $, sp, noteNames, handleTwoClickConfirm, showInfoToast, showEngineAlert } from './utils.js';
 import { AppState, Globals, SettingsManager, Temperaments } from './state.js';
 import { syncSettingsToWasm, syncTensionToWasm, interpolateTensionMap, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth } from './wasm.js';
 import { spawnWorker, startSystem, stopAudio, tickMain, startDoorbellListener } from './audio.js';
@@ -627,7 +627,6 @@ export function toggleAdvanced(e) {
     if ($('advanced-panel')) $('advanced-panel').style.display = AppState.isAdvancedOpen ? 'flex' : 'none';
     if ($('toggle-advanced-btn')) $('toggle-advanced-btn').classList.toggle('active-adv', AppState.isAdvancedOpen);
     saveSettings();
-    Globals.forceLayoutUpdate = true;
     Globals.forceGraphRedraw = true;
 }
 
@@ -715,7 +714,7 @@ export const __TEST_API__ = {
     interpolateTensionMap, syncStretchToWasm, drawInhGraph, updateChecklistUI, updateGuidedUI,
     saveSettings, loadSettings, syncSettingsToWasm, stopAudio, quickSave, handleTwoClickConfirm,
     showInfoToast, showEngineAlert, drawGraph, tickMain, startDoorbellListener, verifyMemoryHealth,
-    updateLayout: () => { Globals.forceLayoutUpdate = true; tickMain(performance.now()); },
+    updateLayout: () => tickMain(performance.now()),
     syncTensionToWasm, updateMaestroUI, refreshCanvasElements,
     get StorageDB() { return StorageDB; },
     get StorageCache() { return StorageCache; },

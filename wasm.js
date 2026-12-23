@@ -7,7 +7,7 @@
 // Layer 1 module: strictly decoupled from app.js to prevent ES6 Circular Dependency Shadows
 import { AppState, Globals, Temperaments } from './state.js';
 import { AcousticMath, TensionMath, InharmonicityMath } from './math.js';
-import { $, getRgb } from './utils.js';
+import { $ } from './utils.js';
 
 export const CANARY_MAGIC = 0xDEADBEEF;
 
@@ -16,7 +16,7 @@ export function syncTensionToWasm() {
     const _uiF32 = Globals.uiF32 || (typeof window !== 'undefined' && window.uiF32);
     const _ready = Globals.isWorkerReady || (typeof window !== 'undefined' && window.isWorkerReady);
     if (_uiI32 && _uiF32 && _ready) {
-        for (let i = 0; i < 128; i++) _uiF32[601 + i] = AppState.fullTensionMap[i];
+        _uiF32.set(AppState.fullTensionMap.subarray(0, 128), 601);
         Atomics.store(_uiI32, 600, 3);
     }
 }
@@ -31,7 +31,7 @@ export function syncStretchToWasm() {
     const _uiF32 = Globals.uiF32 || (typeof window !== 'undefined' && window.uiF32);
     const _ready = Globals.isWorkerReady || (typeof window !== 'undefined' && window.isWorkerReady);
     if (_uiI32 && _uiF32 && _ready) {
-        for (let i = 0; i < 128; i++) _uiF32[601 + i] = bArray[i];
+        _uiF32.set(bArray.subarray(0, 128), 601);
         Atomics.store(_uiI32, 600, 1);
     }
 }
@@ -115,10 +115,8 @@ export function syncMapToWasm() {
     }
 
     if (!AppState.fullTensionMap) AppState.fullTensionMap = new Float32Array(128);
-    for (let i = 21; i <= 108; i++) {
-        Globals.uiF32[601 + i] = denseB[i];
-        AppState.fullTensionMap[i] = denseB[i];
-    }
+    Globals.uiF32.set(denseB.subarray(21, 109), 622);
+    AppState.fullTensionMap.set(denseB.subarray(21, 109), 21);
     if (Globals.uiI32) Atomics.store(Globals.uiI32, 600, 1);
 }
 
@@ -129,41 +127,18 @@ export function syncSettingsToWasm() {
     if (!_uiI32 || !_uiF32 || !_ready) return;
 
     _uiF32[401] = AppState.referencePitch;
-    const strobeSl = $('strobeSlider');
-    if (strobeSl) _uiF32[402] = +strobeSl.value;
-    _uiI32[403] = AppState.isAdvancedOpen ? 1 : 0;
-    _uiI32[404] = AppState.isGuidedMode ? 1 : 0;
-    _uiI32[405] = AppState.guidedTarget;
 
     ['prom', 'clarity', 'subTol', 'bassSnr', 'grace', 'transThresh', 'trebleComp', 'nAtt', 'nRel', 'nHold', 'gAtt', 'gRel', 'envReset'].forEach((k, i) => {
         const sl = $(`${k}Slider`);
         if (sl) _uiF32[406 + i] = +sl.value;
     });
 
-    _uiI32[419] = AppState.pitchRaiseState;
     _uiI32[440] = AppState.isPure12th ? 1 : 0;
     _uiF32[441] = Number.isFinite(AppState.stretchMultiplier) ? AppState.stretchMultiplier : 1.0;
     _uiI32[442] = (AppState.isGuidedMode && AppState.guidedTarget >= 21 && AppState.guidedTarget <= 108) ? AppState.guidedTarget : 0;
     _uiF32[443] = AppState.pitchRaiseState > 0 ? 200.0 : 85.0;
 
-    const cRgb = getRgb(Globals.cachedColors.bg);
-    const mRgb = getRgb(Globals.cachedColors.meterBg);
-    const calRgb = getRgb(Globals.cachedColors.cal);
-    const actRgb = getRgb(Globals.cachedColors.active);
-    const rawRgb = getRgb(Globals.cachedColors.rawWave);
-    const specRgb = getRgb(Globals.cachedColors.specLive);
-    _uiF32[420] = cRgb[0]; _uiF32[421] = cRgb[1]; _uiF32[422] = cRgb[2];
-    _uiF32[423] = mRgb[0]; _uiF32[424] = mRgb[1]; _uiF32[425] = mRgb[2];
-    _uiF32[426] = calRgb[0]; _uiF32[427] = calRgb[1]; _uiF32[428] = calRgb[2];
-    _uiF32[429] = actRgb[0]; _uiF32[430] = actRgb[1]; _uiF32[431] = actRgb[2];
-    _uiF32[432] = rawRgb[0]; _uiF32[433] = rawRgb[1]; _uiF32[434] = rawRgb[2];
-    _uiF32[435] = specRgb[0]; _uiF32[436] = specRgb[1]; _uiF32[437] = specRgb[2];
-
-    _uiI32[438] = (typeof document !== 'undefined' && document.body.classList.contains('light-mode')) ? 1 : 0;
-    _uiF32[439] = AppState.maxOverpullLimit;
-
-    const tempOffsets = Temperaments[AppState.temperamentIdx].offsets;
-    for (let i = 0; i < 12; i++) _uiF32[110 + i] = tempOffsets[i];
+    _uiF32.set(Temperaments[AppState.temperamentIdx].offsets, 110);
 
     Atomics.add(_uiI32, 400, 1);
 }

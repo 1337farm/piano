@@ -12,7 +12,6 @@ export const sp = (e) => {
     if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
 };
 
-export const M = Math;
 
 export const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
@@ -22,24 +21,6 @@ export function midiToName(midi) {
     return `${noteNames[m % 12]}${oct}`;
 }
 
-export function getRgb(colorStr) {
-    if (!colorStr || typeof colorStr !== 'string') return [0, 0, 0];
-    const c = colorStr.trim();
-    if (c.startsWith('#')) {
-        let hex = c.slice(1);
-        if (hex.length === 3) hex = hex.split('').map((ch) => ch + ch).join('');
-        if (hex.length === 6) {
-            return [
-                parseInt(hex.slice(0, 2), 16) / 255,
-                parseInt(hex.slice(2, 4), 16) / 255,
-                parseInt(hex.slice(4, 6), 16) / 255
-            ];
-        }
-    }
-    const m = c.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
-    if (m) return [+m[1] / 255, +m[2] / 255, +m[3] / 255];
-    return [0.1, 0.1, 0.1];
-}
 
 export function handleTwoClickConfirm(btn, confirmText, defaultText, onConfirm) {
     if (!btn) {

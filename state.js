@@ -56,7 +56,6 @@ export const Globals = {
     isLooping: false,
     loopFrameId: null,
     doorbellStop: null,
-    forceLayoutUpdate: false,
     forceGraphRedraw: true,
     displayConfidence: 0,
     candidateMidiDisplay: null,

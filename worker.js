@@ -95,7 +95,7 @@ self.onmessage = async (e) => {
 
 function copyStretchToUi() {
     const stretchIdx = wasm.get_ptr_stretch() >>> 2;
-    for (let m = 0; m < 128; m++) uiF32[200 + m] = memF32[stretchIdx + m];
+    uiF32.set(memF32.subarray(stretchIdx, stretchIdx + 128), 200);
     Atomics.add(uiI32, 102, 1);
 }
 
@@ -120,14 +120,19 @@ function syncCommandsFromUi() {
         if (typeof wasm.set_locked_midi === 'function') {
             wasm.set_locked_midi(uiI32[442] || 0, paramOr(443, 85.0));
         }
-        for (let i = 0; i < 12; i++) wasm.set_temperament_offset(i, Number.isFinite(uiF32[110 + i]) ? uiF32[110 + i] : 0);
+        const tempIdx = wasm.get_ptr_temperament() >>> 2;
+        for (let i = 0; i < 12; i++) {
+            const v = uiF32[110 + i];
+            memF32[tempIdx + i] = Number.isFinite(v) ? v : 0;
+        }
         wasm.calculate_optimal_curve();
         copyStretchToUi();
     }
 
     const curveCmd = Atomics.exchange(uiI32, 600, 0);
     if (curveCmd === 1 || curveCmd === 3) {
-        for (let m = 21; m <= 108; m++) wasm.set_b_value(m, uiF32[601 + m] || 0.00018);
+        const bIdx = wasm.get_ptr_b_curve() >>> 2;
+        for (let m = 21; m <= 108; m++) memF32[bIdx + m] = uiF32[601 + m] || 0.00018;
         wasm.calculate_optimal_curve();
         copyStretchToUi();
     }
@@ -170,10 +175,7 @@ async function dspLoop() {
             if (typeof wasm.set_hop_samples === 'function') wasm.set_hop_samples(delta);
             wasm.process_audio(head & RING_MASK);
 
-            for (let i = 0; i < 12; i++) {
-                if (i === 3 || i === 6 || i === 7) uiI32[i] = memI32[statsIdx + i];
-                else uiF32[i] = memF32[statsIdx + i];
-            }
+            uiI32.set(memI32.subarray(statsIdx, statsIdx + 12), 0);
 
             uiF32.set(memF32.subarray(harmIdx, harmIdx + 48), 800);
 

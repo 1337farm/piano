@@ -225,14 +225,6 @@ export function tickMain(now = performance.now()) {
             Globals.forceGraphRedraw = true;
         }
 
-        if (Globals.forceLayoutUpdate) {
-            const w = typeof document !== 'undefined' ? document.body.clientWidth : 800;
-            const h = typeof document !== 'undefined' ? document.body.clientHeight : 600;
-            Globals.uiI32[501] = w;
-            Globals.uiI32[502] = h;
-            Atomics.add(Globals.uiI32, 500, 1);
-            Globals.forceLayoutUpdate = false;
-        }
 
         needsAnim = updateMaestroUI() === true;
         if (Globals.forceGraphRedraw) drawGraph();
@@ -261,7 +253,7 @@ export function tickMain(now = performance.now()) {
     }
 
     // Zero-rAF idle sleep: only reschedule when actively animating, redrawing, or measuring FPS.
-    if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw || Globals.forceLayoutUpdate) && typeof requestAnimationFrame === 'function') {
+    if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw) && typeof requestAnimationFrame === 'function') {
         Globals.loopFrameId = requestAnimationFrame(tickMain);
     }
 }
