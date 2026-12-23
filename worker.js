@@ -191,6 +191,13 @@ function syncCommandsFromUi() {
         for (let m = 21; m <= 108; m++) memF32[bIdx + m] = uiF32[cBase + m] || 0.00018;
         wasm.calculate_optimal_curve();
         copyStretchToUi();
+    } else if (curveCmd === 2 && typeof wasm.interpolate_b_curve === 'function') {
+        const cBase = sab[SLOT.CURVE_PAYLOAD];
+        const bIdx = wasm.get_ptr_b_curve() >>> 2;
+        memF32.set(uiF32.subarray(cBase + 21, cBase + 109), bIdx + 21);
+        wasm.interpolate_b_curve();
+        wasm.calculate_optimal_curve();
+        copyStretchToUi();
     }
 }
 

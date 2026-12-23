@@ -263,13 +263,7 @@ pub extern "C" fn init() {
         }
         for m in 0..128 {
             if m >= 21 && m <= 108 {
-                // Realistic piano U-shaped inharmonicity B(m): wound bass strings rise below F#2 (m=42),
-                // plain steel strings rise exponentially through tenor and treble up to C8 (m=108).
-                MEM.b_curve[m] = if m < 42 {
-                    0.00008 * exp2_f32((42.0 - (m as f32)) * 0.105)
-                } else {
-                    0.00008 * exp2_f32(((m as f32) - 42.0) * 0.095)
-                };
+                MEM.b_curve[m] = default_b(m);
             } else {
                 MEM.b_curve[m] = 0.0001;
             }
@@ -333,6 +327,99 @@ pub extern "C" fn init() {
 #[no_mangle] pub extern "C" fn set_temperament_offset(note_idx: i32, cents: f32) {
     if note_idx >= 0 && note_idx < 12 { unsafe { MEM.temperament[note_idx as usize] = scrub_f32(cents); } }
 }
+#[inline(never)]
+fn default_b(m: usize) -> f32 {
+    let c = m.clamp(21, 108) as f32;
+    if m < 42 {
+        0.00008 * exp2_f32((42.0 - c) * 0.105)
+    } else {
+        0.00008 * exp2_f32((c - 42.0) * 0.095)
+    }
+}
+
+#[inline(never)]
+fn interp_b_section(keys: &[usize], lo: usize, hi: usize) {
+    unsafe {
+        if keys.is_empty() {
+            for m in lo..=hi { MEM.b_curve[m] = default_b(m); }
+            return;
+        }
+        let k_first = keys[0];
+        let k_last = keys[keys.len() - 1];
+        let s_first = MEM.b_curve[k_first] / default_b(k_first);
+        if keys.len() == 1 {
+            for m in lo..=hi { MEM.b_curve[m] = default_b(m) * s_first; }
+            return;
+        }
+        let s_last = MEM.b_curve[k_last] / default_b(k_last);
+        let mut seg = 0usize;
+        for m in lo..=hi {
+            if m <= k_first {
+                MEM.b_curve[m] = default_b(m) * s_first;
+            } else if m >= k_last {
+                MEM.b_curve[m] = default_b(m) * s_last;
+            } else {
+                while seg + 1 < keys.len() && keys[seg + 1] <= m { seg += 1; }
+                let k1 = keys[seg];
+                let k2 = keys[seg + 1];
+                if k1 == m || k1 == k2 { continue; }
+                let lb1 = log2_sym(MEM.b_curve[k1]);
+                let lb2 = log2_sym(MEM.b_curve[k2]);
+                let pct = ((m - k1) as f32) / ((k2 - k1) as f32);
+                MEM.b_curve[m] = exp2_f32(lb1 + pct * (lb2 - lb1));
+            }
+        }
+    }
+}
+
+/// Interpolate sparse positive anchors in `MEM.b_curve[21..=108]` in-place using
+/// bass-break detection (36..=52) and log-space ratio-anchored sections.
+/// Returns the detected bass-break MIDI key (default 42 / F#2).
+#[no_mangle]
+pub extern "C" fn interpolate_b_curve() -> i32 {
+    unsafe {
+        let mut keys = [0usize; 88];
+        let mut n = 0usize;
+        for m in 21..=108 {
+            if MEM.b_curve[m] > 0.0 {
+                keys[n] = m;
+                n += 1;
+            }
+        }
+        if n == 0 {
+            for m in 21..=108 { MEM.b_curve[m] = default_b(m); }
+            return 42;
+        }
+        // Detect bass-to-tenor wound->plain break in MIDI 36..=52 (ln drop < -0.25 => log2 drop < -0.36067)
+        let mut break_midi = 42usize;
+        let mut best_drop = -0.36067376f32;
+        let mut prev_k: Option<usize> = None;
+        for &k in &keys[..n] {
+            if k >= 36 && k <= 52 {
+                if let Some(pk) = prev_k {
+                    if k - pk <= 6 {
+                        let drop = log2_sym(MEM.b_curve[k] / MEM.b_curve[pk]);
+                        if drop < best_drop {
+                            best_drop = drop;
+                            break_midi = (pk + k + 1) >> 1;
+                        }
+                    }
+                }
+                prev_k = Some(k);
+            }
+        }
+        let mut split = 0usize;
+        while split < n && keys[split] < break_midi { split += 1; }
+        if split > 0 && split < n {
+            interp_b_section(&keys[..split], 21, break_midi - 1);
+            interp_b_section(&keys[split..n], break_midi, 108);
+        } else {
+            interp_b_section(&keys[..n], 21, 108);
+        }
+        break_midi as i32
+    }
+}
+
 #[no_mangle] pub extern "C" fn set_b_value(midi: i32, b: f32) {
     if midi >= 0 && midi < 128 {
         let clean = scrub_f32(b);
