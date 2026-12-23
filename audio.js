@@ -199,6 +199,7 @@ async function bootAudioPipeline(onDataVersion) {
 
 export function stopAudio() {
     Globals.isLooping = false;
+    lastTickMs = 0;
     if (Globals.loopFrameId) {
         clearTimeout(Globals.loopFrameId);
         Globals.loopFrameId = null;
