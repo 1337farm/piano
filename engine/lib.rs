@@ -1276,15 +1276,21 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let mag_ptr = (&raw const MEM.fft_mag).cast::<f32>();
         for k in min_bin..max_bin {
             let db = *mag_ptr.add(k);
-            if db <= -92.0 || db < *mag_ptr.add(k - 1) || db < *mag_ptr.add(k + 1) { continue; }
+            if db <= -114.0 || db < *mag_ptr.add(k - 1) || db < *mag_ptr.add(k + 1) { continue; }
             let freq = (k as f32) * bin_hz;
-            let floor_db = if freq > 2000.0 { -92.0 } else if freq >= 1000.0 { -84.0 } else if freq >= 250.0 { -82.0 } else { -72.0 };
+            // Adaptive floor for quiet upper-treble strings (> 2000 Hz) down to -114 dB
+            // when strongly prominent above local neighborhood & noise floor.
+            let floor_db = if freq > 2000.0 { -114.0 } else if freq >= 1000.0 { -84.0 } else if freq >= 250.0 { -82.0 } else { -72.0 };
             if db > floor_db {
                 let prom = local_prominence(k);
                 let snr = db - MEM.noise_floor[k];
                 let base_prom: f32 = if freq > 2000.0 { 6.5 } else if freq < 90.0 { 8.5 } else { 5.0 };
                 let mut min_prom: f32 = base_prom * prom_scale;
-                if freq > 2000.0 && db < -82.0 {
+                let mut min_snr: f32 = 8.0;
+                if freq > 2000.0 && db < -92.0 {
+                    min_prom = min_prom.max(11.0 * prom_scale);
+                    min_snr = 12.0;
+                } else if freq > 2000.0 && db < -82.0 {
                     min_prom = min_prom.max(12.0 * prom_scale);
                 } else if freq >= 1000.0 && freq <= 2000.0 && db < -72.0 {
                     min_prom = min_prom.max(18.0 * prom_scale);
@@ -1293,7 +1299,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 } else if freq < 250.0 && db < -66.0 {
                     min_prom = min_prom.max(13.0 * prom_scale);
                 }
-                if prom >= min_prom && snr >= 8.0 {
+                if prom >= min_prom && snr >= min_snr {
                     let treble_boost = if freq > 1800.0 {
                         (CFG.treble_comp * 64.0 * log2_sym(freq / 1800.0)).min(18.0)
                     } else {
