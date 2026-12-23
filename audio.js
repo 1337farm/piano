@@ -12,6 +12,16 @@ import { $, showInfoToast } from './utils.js';
 import { syncSettingsToWasm, syncStretchToWasm, syncMapToWasm, verifyMemoryHealth } from './wasm.js';
 import { refreshCanvasElements, updateMaestroUI, drawGraph } from './render.js';
 
+let cachedTelEl = null;
+let cachedFpsEl = null;
+let stalledShown = false;
+
+export function wakeMainLoop() {
+    if (Globals.isLooping && !Globals.loopFrameId && typeof requestAnimationFrame === 'function') {
+        Globals.loopFrameId = requestAnimationFrame(tickMain);
+    }
+}
+
 export function startDoorbellListener(onDataVersion) {
     if (!Globals.uiI32) return () => {};
     let active = true;
@@ -41,6 +51,7 @@ export function startDoorbellListener(onDataVersion) {
                 }
                 Globals.workerWatchdogTime = performance.now();
                 if (typeof onDataVersion === 'function') onDataVersion(ver);
+                wakeMainLoop();
             }
         }
     };
@@ -163,6 +174,8 @@ export function stopAudio() {
 }
 
 export function tickMain(now = performance.now()) {
+    Globals.loopFrameId = null;
+    let needsAnim = false;
     if (Globals.uiI32 && Globals.uiF32) {
         const frameVer = Atomics.load(Globals.uiI32, 100);
         if (frameVer !== Globals.lastUiFrame) {
@@ -186,27 +199,34 @@ export function tickMain(now = performance.now()) {
             Globals.forceLayoutUpdate = false;
         }
 
-        updateMaestroUI();
+        needsAnim = updateMaestroUI() === true;
         if (Globals.forceGraphRedraw) drawGraph();
 
         if (AppState.isFpsEnabled) {
+            needsAnim = true;
             Globals.fpsFrameCount++;
             if (now - Globals.fpsLastTime >= 1000) {
-                const fpsEl = $('fps-display');
+                if (!cachedFpsEl && typeof document !== 'undefined') cachedFpsEl = $('fps-display');
                 const health = verifyMemoryHealth();
-                if (fpsEl) fpsEl.innerText = `${Globals.fpsFrameCount} FPS | HC: ${health.ok ? 'PASS' : health.reason}`;
+                if (cachedFpsEl) cachedFpsEl.innerText = `${Globals.fpsFrameCount} FPS | HC: ${health.ok ? 'PASS' : health.reason}`;
                 Globals.fpsFrameCount = 0;
                 Globals.fpsLastTime = now;
             }
         }
 
         if (Globals.activeSource && Watchdog.isStalled(Globals.workerWatchdogTime, now, 4000)) {
-            const tel = $('telemetry-overlay');
-            if (tel) tel.innerText = '[WATCHDOG: WORKER HEARTBEAT STALLED]';
+            if (!stalledShown) {
+                if (!cachedTelEl && typeof document !== 'undefined') cachedTelEl = $('telemetry-overlay');
+                if (cachedTelEl) cachedTelEl.innerText = '[WATCHDOG: WORKER HEARTBEAT STALLED]';
+                stalledShown = true;
+            }
+        } else if (stalledShown) {
+            stalledShown = false;
         }
     }
 
-    if (Globals.isLooping && typeof requestAnimationFrame === 'function') {
+    // Zero-rAF idle sleep: only reschedule when actively animating, redrawing, or measuring FPS.
+    if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw || Globals.forceLayoutUpdate) && typeof requestAnimationFrame === 'function') {
         Globals.loopFrameId = requestAnimationFrame(tickMain);
     }
 }

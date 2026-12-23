@@ -12,6 +12,11 @@ import { $, midiToName } from './utils.js';
 
 let strobeCanvas = null;
 let strobeCtx = null;
+let strobeBgCanvas = null;
+let strobeBgKey = '';
+let noteEl = null;
+let centsEl = null;
+let freqEl = null;
 let lastNoteText = '';
 let lastCentsText = '';
 let lastFreqText = '';
@@ -23,6 +28,10 @@ export function refreshCanvasElements() {
     if (Globals.sCanvas && Globals.sCanvas.getContext) Globals.sCtx = Globals.sCanvas.getContext('2d');
     strobeCanvas = $('strobe-canvas');
     if (strobeCanvas && strobeCanvas.getContext) strobeCtx = strobeCanvas.getContext('2d');
+    noteEl = $('note');
+    centsEl = $('cents-display');
+    freqEl = $('freq-display');
+    strobeBgKey = '';
 }
 
 export function updateMaestroUI() {
@@ -42,9 +51,14 @@ export function updateMaestroUI() {
         Globals.needleCents = UiPhysics.stepNeedle(Globals.needleCents, 0);
     }
 
-    const noteEl = $('note');
-    const centsEl = $('cents-display');
-    const freqEl = $('freq-display');
+    const isSettledIdle = status === 0 && Math.abs(Globals.needleCents) < 0.01;
+    if (isSettledIdle && idleDrawn) return false;
+
+    if (typeof document !== 'undefined') {
+        if (!noteEl) noteEl = $('note');
+        if (!centsEl) centsEl = $('cents-display');
+        if (!freqEl) freqEl = $('freq-display');
+    }
     const noteText = status > 0 && midi >= 21 ? midiToName(midi) : '--';
     if (noteEl && noteText !== lastNoteText) { noteEl.innerText = noteText; lastNoteText = noteText; }
     const c = Globals.needleCents;
@@ -53,15 +67,14 @@ export function updateMaestroUI() {
     const freqText = status > 0 && pitch > 10 ? `${pitch.toFixed(2)} Hz` : '---.-- Hz';
     if (freqEl && freqText !== lastFreqText) { freqEl.innerText = freqText; lastFreqText = freqText; }
 
-    if (status === 0 && Math.abs(Globals.needleCents) < 0.01) {
-        if (!idleDrawn) {
-            drawStrobe(status, 0, pllRe, pllIm, 0);
-            idleDrawn = true;
-        }
-    } else {
-        idleDrawn = false;
-        drawStrobe(status, Globals.needleCents, pllRe, pllIm, unisonWidth);
+    if (isSettledIdle) {
+        drawStrobe(status, 0, pllRe, pllIm, 0);
+        idleDrawn = true;
+        return false;
     }
+    idleDrawn = false;
+    drawStrobe(status, Globals.needleCents, pllRe, pllIm, unisonWidth);
+    return true;
 }
 
 function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
@@ -74,12 +87,40 @@ function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
 
     strobeCtx.clearRect(0, 0, w, h);
 
-    // Outer track
-    strobeCtx.strokeStyle = Globals.cachedColors.border;
-    strobeCtx.lineWidth = 6;
-    strobeCtx.beginPath();
-    strobeCtx.arc(cx, cy, r, 0, Math.PI * 2);
-    strobeCtx.stroke();
+    // Cached static outer track + 0c notch (avoids re-stroking static bezel every frame)
+    const borderCol = Globals.cachedColors.border;
+    const notchCol = Globals.cachedColors.textMuted || '#8b95a8';
+    const bgKey = `${w}x${h}:${borderCol}:${notchCol}`;
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        if (!strobeBgCanvas) strobeBgCanvas = document.createElement('canvas');
+        if (strobeBgKey !== bgKey) {
+            strobeBgCanvas.width = w;
+            strobeBgCanvas.height = h;
+            const bgCtx = strobeBgCanvas.getContext('2d');
+            if (bgCtx) {
+                bgCtx.clearRect(0, 0, w, h);
+                bgCtx.strokeStyle = borderCol;
+                bgCtx.lineWidth = 6;
+                bgCtx.beginPath();
+                bgCtx.arc(cx, cy, r, 0, Math.PI * 2);
+                bgCtx.stroke();
+                bgCtx.strokeStyle = notchCol;
+                bgCtx.lineWidth = 2;
+                bgCtx.beginPath();
+                bgCtx.moveTo(cx, cy - r - 3);
+                bgCtx.lineTo(cx, cy - r + 7);
+                bgCtx.stroke();
+                strobeBgKey = bgKey;
+            }
+        }
+        strobeCtx.drawImage(strobeBgCanvas, 0, 0);
+    } else {
+        strobeCtx.strokeStyle = borderCol;
+        strobeCtx.lineWidth = 6;
+        strobeCtx.beginPath();
+        strobeCtx.arc(cx, cy, r, 0, Math.PI * 2);
+        strobeCtx.stroke();
+    }
 
     // Software PLL rotating strobe segments (scaled by strobeGear)
     const segments = 12 * (AppState.strobeGear || 1);
@@ -107,22 +148,23 @@ function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0) {
     // Live unison-beating spread arc (collapses as trichord/bichord unisons align)
     if (status > 0 && unisonWidth >= 1.0) {
         const halfSpread = (Math.min(unisonWidth, 25) / 50) * (Math.PI / 3);
-        strobeCtx.save();
         strobeCtx.globalAlpha = 0.45;
         strobeCtx.strokeStyle = unisonWidth >= 1.5 ? Globals.cachedColors.pulseGold : Globals.cachedColors.calibratedNotes;
         strobeCtx.lineWidth = 6;
         strobeCtx.beginPath();
         strobeCtx.arc(cx, cy, r - 24, needleAngle - halfSpread, needleAngle + halfSpread);
         strobeCtx.stroke();
-        strobeCtx.restore();
+        strobeCtx.globalAlpha = 1.0;
     }
-    // Subtle 0c top-center reference notch
-    strobeCtx.strokeStyle = Globals.cachedColors.textMuted || '#8b95a8';
-    strobeCtx.lineWidth = 2;
-    strobeCtx.beginPath();
-    strobeCtx.moveTo(cx, cy - r - 3);
-    strobeCtx.lineTo(cx, cy - r + 7);
-    strobeCtx.stroke();
+    if (!strobeBgKey) {
+        // Fallback when offscreen canvas is unavailable
+        strobeCtx.strokeStyle = Globals.cachedColors.textMuted || '#8b95a8';
+        strobeCtx.lineWidth = 2;
+        strobeCtx.beginPath();
+        strobeCtx.moveTo(cx, cy - r - 3);
+        strobeCtx.lineTo(cx, cy - r + 7);
+        strobeCtx.stroke();
+    }
 
     // Draw needle strictly in the outer bezel so it never crosses the center note readout
     strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.pulseGold;
