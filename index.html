@@ -105,16 +105,16 @@
         <label>Float Pitch <span id="floatVal">0.0 c</span><input id="floatSlider" type="range" min="-50" max="50" step="0.5" value="0"></label>
     </aside>
 
-    <div id="list-overlay" class="overlay">
+    <div id="list-overlay" class="overlay" role="dialog" aria-modal="true" aria-label="88-Key Map">
         <div class="overlay-card">
-            <div class="overlay-head"><h3>88-Key Map</h3><button class="btn" onclick="closeOverlay('list-overlay')">✕</button></div>
+            <div class="overlay-head"><h3>88-Key Map</h3><button class="btn" aria-label="Close 88-key map" onclick="closeOverlay('list-overlay')">✕</button></div>
             <div id="checklist-grid" class="checklist-grid"></div>
         </div>
     </div>
 
-    <div id="temp-overlay" class="overlay">
+    <div id="temp-overlay" class="overlay" role="dialog" aria-modal="true" aria-label="Custom Temperament">
         <div class="overlay-card">
-            <div class="overlay-head"><h3>Custom Temperament (cents)</h3><button class="btn" onclick="closeOverlay('temp-overlay')">✕</button></div>
+            <div class="overlay-head"><h3>Custom Temperament (cents)</h3><button class="btn" aria-label="Close custom temperament editor" onclick="closeOverlay('temp-overlay')">✕</button></div>
             <div id="temp-grid" class="checklist-grid"></div>
             <div class="menu-row">
                 <button class="btn" onclick="applyCustomTemp(event)">APPLY CUSTOM</button>
@@ -123,16 +123,16 @@
         </div>
     </div>
 
-    <div id="inh-overlay" class="overlay">
+    <div id="inh-overlay" class="overlay" role="dialog" aria-modal="true" aria-label="Inharmonicity B-Curve">
         <div class="overlay-card">
-            <div class="overlay-head"><h3>Inharmonicity B-Curve</h3><button class="btn" onclick="closeOverlay('inh-overlay')">✕</button></div>
+            <div class="overlay-head"><h3>Inharmonicity B-Curve</h3><button class="btn" aria-label="Close inharmonicity B-curve" onclick="closeOverlay('inh-overlay')">✕</button></div>
             <canvas id="inh-canvas" width="760" height="240"></canvas>
         </div>
     </div>
 
-    <div id="library-overlay" class="overlay">
+    <div id="library-overlay" class="overlay" role="dialog" aria-modal="true" aria-label="Piano Tuning Library">
         <div class="overlay-card">
-            <div class="overlay-head"><h3>Piano Tuning Library</h3><button class="btn" onclick="closeOverlay('library-overlay')">✕</button></div>
+            <div class="overlay-head"><h3>Piano Tuning Library</h3><button class="btn" aria-label="Close piano tuning library" onclick="closeOverlay('library-overlay')">✕</button></div>
             <div class="lib-controls">
                 <input id="lib-inst-name" list="lib-inst-list" placeholder="Piano / Client Name">
                 <datalist id="lib-inst-list"></datalist>
@@ -152,7 +152,7 @@
         </div>
     </div>
 
-    <div id="toast-container"></div>
+    <div id="toast-container" role="status" aria-live="polite" aria-atomic="true"></div>
     <script type="module" src="./app.js"></script>
 </body>
 </html>
