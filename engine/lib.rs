@@ -1132,7 +1132,7 @@ fn perform_fft() {
         {
             let x0 = *fft_re + *fft_im;
             let pwr0 = x0 * x0;
-            let db0 = if pwr0 <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr0) + norm_db).max(-150.0) };
+            let db0 = if pwr0 <= 1e-24 { -150.0 } else { power_to_db_pos(pwr0, norm_db + LOG10_C0).max(-150.0) };
             *fft_mag = db0;
             if upd_noise {
                 let cur = *noise_floor;
@@ -1161,6 +1161,48 @@ static mut LAST_UNPACK_HI: usize = 0;
 static mut LAST_NEEDED_HI: usize = 0;
 static mut LAST_NORM_DB: f32 = -84.288398;
 static mut LAST_UPD_NOISE: bool = false;
+
+#[cfg(target_feature = "simd128")]
+#[inline(never)]
+unsafe fn unpack_fft_scalar_tail(
+    start: usize,
+    end: usize,
+    is_upper: bool,
+    unpack_norm_db: f32,
+    n_att: f32,
+    n_rel: f32,
+    upd_noise: bool,
+) {
+    let fft_re = (&raw const MEM.fft_re).cast::<f32>();
+    let fft_im = (&raw const MEM.fft_im).cast::<f32>();
+    let cos_tbl = (&raw const MEM.cos_tbl).cast::<f32>();
+    let fft_mag = (&raw mut MEM.fft_mag).cast::<f32>();
+    let noise_floor = (&raw mut MEM.noise_floor).cast::<f32>();
+    for idx in start..=end {
+        let (k, mk) = if is_upper { (HALF_FFT - idx, idx) } else { (idx, HALF_FFT - idx) };
+        let ar = *fft_re.add(k);
+        let ai = *fft_im.add(k);
+        let br = *fft_re.add(mk);
+        let bi = *fft_im.add(mk);
+        let er = ar + br;
+        let ei = ai - bi;
+        let or = ai + bi;
+        let oi = br - ar;
+        let wr = *cos_tbl.add(k);
+        let wi = -*cos_tbl.add(QUARTER_FFT - k);
+        let tr = wr * or - wi * oi;
+        let ti = wr * oi + wi * or;
+        let (xr, xi) = if is_upper { (er - tr, ti - ei) } else { (er + tr, ei + ti) };
+        let pwr = xr * xr + xi * xi;
+        let db = if pwr <= 4e-24 { -150.0 } else { power_to_db_pos(pwr, unpack_norm_db).max(-150.0) };
+        *fft_mag.add(idx) = db;
+        if upd_noise {
+            let cur = *noise_floor.add(idx);
+            let a = if db > cur { n_att } else { n_rel };
+            *noise_floor.add(idx) = cur + a * (db - cur);
+        }
+    }
+}
 
 #[inline(never)]
 fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, upd_noise: bool) {
@@ -1205,14 +1247,10 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let qk_base = QUARTER_FFT - k_cur - 3;
                     let ar = v128_load(fft_re.add(k_cur).cast());
                     let ai = v128_load(fft_im.add(k_cur).cast());
-                    let br = i32x4_shuffle::<3, 2, 1, 0>(
-                        v128_load(fft_re.add(mk_base).cast()),
-                        v128_load(fft_re.add(mk_base).cast()),
-                    );
-                    let bi = i32x4_shuffle::<3, 2, 1, 0>(
-                        v128_load(fft_im.add(mk_base).cast()),
-                        v128_load(fft_im.add(mk_base).cast()),
-                    );
+                    let br_raw = v128_load(fft_re.add(mk_base).cast());
+                    let bi_raw = v128_load(fft_im.add(mk_base).cast());
+                    let br = i32x4_shuffle::<3, 2, 1, 0>(br_raw, br_raw);
+                    let bi = i32x4_shuffle::<3, 2, 1, 0>(bi_raw, bi_raw);
                     let er = f32x4_add(ar, br);
                     let ei = f32x4_sub(ai, bi);
                     let or = f32x4_add(ai, bi);
@@ -1250,8 +1288,13 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     k_cur += 4;
                 }
             }
+            #[cfg(target_feature = "simd128")]
+            if k_cur <= low_end {
+                unpack_fft_scalar_tail(k_cur, low_end, false, unpack_norm_db, n_att, n_rel, upd_noise);
+            }
             #[cfg(not(target_feature = "simd128"))]
             let k_cur = lo;
+            #[cfg(not(target_feature = "simd128"))]
             if upd_noise {
                 let lo = k_cur;
                 for k in lo..=low_end {
@@ -1306,7 +1349,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                 let qr = *fft_re.add(quarter);
                 let qi = *fft_im.add(quarter);
                 let pwr_q = qr * qr + qi * qi;
-                let db_q = if pwr_q <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_q) + norm_db).max(-150.0) };
+                let db_q = if pwr_q <= 1e-24 { -150.0 } else { power_to_db_pos(pwr_q, norm_db + LOG10_C0).max(-150.0) };
                 *fft_mag.add(quarter) = db_q;
                 if upd_noise {
                     let cur_q = *noise_floor.add(quarter);
@@ -1386,8 +1429,13 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     mk_cur += 4;
                 }
             }
+            #[cfg(target_feature = "simd128")]
+            if mk_cur <= hi {
+                unpack_fft_scalar_tail(mk_cur, hi, true, unpack_norm_db, n_att, n_rel, upd_noise);
+            }
             #[cfg(not(target_feature = "simd128"))]
             let mk_cur = hi_start;
+            #[cfg(not(target_feature = "simd128"))]
             if upd_noise {
                 let hi_start = mk_cur;
                 for mk in hi_start..=hi {
