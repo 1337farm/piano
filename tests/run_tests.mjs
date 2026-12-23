@@ -971,6 +971,143 @@ await test('visibilitychange/pagehide lifecycle guard releases mic on hide clean
   GlobalsRef.isLooping = prevLoop;
 });
 
+await test('RSAB v1 rattle_sab_layout descriptor packs 21 slots into exact 1424 B', async () => {
+  for (const name of ['engine.wasm', 'engine.simd.wasm']) {
+    const bytes = await fs.readFile(path.join(ROOT, name));
+    const mod = new WebAssembly.Module(bytes);
+    const sections = WebAssembly.Module.customSections(mod, 'rattle_sab_layout');
+    assert.equal(sections.length, 1, `${name} must embed exactly 1 rattle_sab_layout section`);
+    const buf = sections[0];
+    const dv = new DataView(buf);
+    const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+    assert.equal(magic, 'RSAB', `${name} magic must be RSAB`);
+    assert.equal(dv.getUint16(4, true), 1, 'RSAB version must be 1');
+    const count = dv.getUint16(6, true);
+    assert.equal(count, 21, 'RSAB entry_count must be 21');
+    assert.equal(buf.byteLength, 8 + count * 16, 'RSAB byteLength must match header + entries');
+    const elemSize = [1, 1, 2, 2, 4, 4, 4, 8];
+    const ranges = [];
+    const byId = new Map();
+    let maxEnd = 0;
+    for (let i = 0; i < count; i++) {
+      const off = 8 + i * 16;
+      const id = dv.getUint32(off, true);
+      const byteOffset = dv.getUint32(off + 4, true);
+      const len = dv.getUint32(off + 8, true);
+      const elemType = dv.getUint8(off + 12);
+      const sz = elemSize[elemType];
+      assert.ok(sz > 0, `valid elemType for slot ${id}`);
+      assert.equal(byteOffset % sz, 0, `slot ${id} aligned to ${sz}B`);
+      const end = byteOffset + len * sz;
+      if (end > maxEnd) maxEnd = end;
+      ranges.push([byteOffset, end, id]);
+      byId.set(id, { byteOffset, len, elemType });
+    }
+    assert.equal(maxEnd, 1424, `${name} packed uiSab must be exactly 1424 B`);
+    assert.deepEqual(byId.get(20)?.len, 1);
+    assert.equal(byId.get(20)?.elemType, 5, 'freeze_enabled must be i32');
+    assert.deepEqual(byId.get(21)?.len, 1);
+    assert.equal(byId.get(21)?.elemType, 6, 'float_cents must be f32');
+    ranges.sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < ranges.length; i++) {
+      assert.ok(ranges[i][0] >= ranges[i - 1][1], `slots ${ranges[i - 1][2]} and ${ranges[i][2]} must not overlap`);
+    }
+  }
+});
+
+await test('interpolate_b_curve() handles 0-anchor, 1-anchor, and bass-break drop', async () => {
+  const bytes = await fs.readFile(path.join(ROOT, 'engine.wasm'));
+  const { instance } = await WebAssembly.instantiate(bytes, {});
+  const e = instance.exports;
+  e.init();
+  const f32 = new Float32Array(e.memory.buffer);
+  const bBase = e.get_ptr_b_curve() >>> 2;
+
+  // 0-anchor -> default U-curve, break=42
+  f32.fill(0, bBase, bBase + 128);
+  assert.equal(e.interpolate_b_curve(), 42);
+  assert.ok(f32[bBase + 21] > f32[bBase + 42], 'default B at A0 must exceed D#2');
+  assert.ok(f32[bBase + 108] > f32[bBase + 42], 'default B at C8 must exceed D#2');
+
+  // 1-anchor -> all keys populated > 0
+  f32.fill(0, bBase, bBase + 128);
+  f32[bBase + 69] = 0.0005;
+  e.interpolate_b_curve();
+  for (let m = 21; m <= 108; m++) assert.ok(f32[bBase + m] > 0 && Number.isFinite(f32[bBase + m]));
+
+  // Bass-break drop between MIDI 43 and 44
+  f32.fill(0, bBase, bBase + 128);
+  f32[bBase + 40] = 0.00025;
+  f32[bBase + 43] = 0.00030;
+  f32[bBase + 44] = 0.00010; // sharp wound -> plain drop (< -0.25 ln)
+  f32[bBase + 60] = 0.00025;
+  const brk = e.interpolate_b_curve();
+  assert.ok(brk >= 36 && brk <= 52, `expected bass break in 36..52, got ${brk}`);
+});
+
+await test('set_freeze() holds locked stats on silence & set_float_offset() clamps [-100, +100]', () => {
+  const res = feedSineAndProcess(440.0, 69, 48000.0);
+  const f32 = new Float32Array(mem.buffer, wasm.get_ptr_stats(), 12);
+  const u32 = new Uint32Array(mem.buffer, wasm.get_ptr_stats(), 12);
+  const ring = new Float32Array(mem.buffer, wasm.get_ptr_ring_buf(), 65536);
+  assert.ok(u32[7] >= 2, 'tone must lock before freeze test');
+  const baseCents = res.cents;
+
+  // Freeze holds locked pitch on silent buffer
+  wasm.set_freeze(1);
+  ring.fill(0);
+  wasm.prepare_frame(32768);
+  wasm.process_audio(32768);
+  assert.ok(u32[7] >= 2, 'freeze must keep locked status on silence');
+
+  // Unfreeze releases on silence
+  wasm.set_freeze(0);
+  wasm.prepare_frame(32768);
+  wasm.process_audio(32768);
+  assert.ok(u32[7] < 2, 'unfreezing must release on silence');
+
+  // Float pitch +25c shifts measured cents ~ -25c; out-of-range resets to 0.0
+  for (let i = 0; i < 32768; i++) ring[i] = 0.8 * Math.sin((2 * Math.PI * 440.0 * i) / 48000.0);
+  wasm.set_float_offset(25.0);
+  wasm.prepare_frame(32768);
+  wasm.process_audio(32768);
+  assert.ok(Math.abs((f32[1] - baseCents) + 25.0) < 0.5, `expected ~-25c shift, got ${f32[1] - baseCents}`);
+
+  wasm.set_float_offset(250.0); // out of range -> reset to 0.0
+  wasm.prepare_frame(32768);
+  wasm.process_audio(32768);
+  assert.ok(Math.abs(f32[1] - baseCents) < 0.5, 'out-of-range float_offset must reset to 0');
+});
+
+await test('CUSTOM temperament persistence & [-50, +50] clamping', async () => {
+  const { Temperaments, AppState, SettingsManager } = await import('../state.js');
+  const { StorageCache } = await import('../storage.js');
+  const { loadSettings, saveSettings } = appMod;
+  assert.equal(Temperaments[6].name, 'CUSTOM');
+  assert.deepEqual(SettingsManager.defaults.customTemperament, Array(12).fill(0));
+  const prevSet = StorageCache.set;
+  const prevGet = StorageCache.get;
+  const store = new Map();
+  StorageCache.set = (k, v) => store.set(k, v);
+  StorageCache.get = (k) => store.get(k);
+  try {
+    StorageCache.set('tunerSettings', {
+      temperamentIdx: 6,
+      customTemperament: [-99, -50, -12.5, 0, 5.2, 50, 120, NaN, '3.5', -0.1, 0, 10]
+    });
+    loadSettings();
+    assert.equal(AppState.temperamentIdx, 6);
+    assert.deepEqual(Temperaments[6].offsets, [-50, -50, -12.5, 0, 5.2, 50, 50, 0, 3.5, -0.1, 0, 10]);
+    saveSettings();
+    assert.deepEqual(StorageCache.get('tunerSettings').customTemperament, [-50, -50, -12.5, 0, 5.2, 50, 50, 0, 3.5, -0.1, 0, 10]);
+    appMod.__TEST_API__.resetCustomTemp();
+    assert.deepEqual(Temperaments[6].offsets, Array(12).fill(0));
+  } finally {
+    StorageCache.set = prevSet;
+    StorageCache.get = prevGet;
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
