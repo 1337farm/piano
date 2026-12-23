@@ -369,29 +369,32 @@ fn interp_b_section(keys: &[usize], lo: usize, hi: usize) {
             for m in lo..=hi { MEM.b_curve[m] = default_b(m); }
             return;
         }
-        let k_first = keys[0];
-        let k_last = keys[keys.len() - 1];
-        let s_first = MEM.b_curve[k_first] / default_b(k_first);
-        if keys.len() == 1 {
-            for m in lo..=hi { MEM.b_curve[m] = default_b(m) * s_first; }
+        let bc = (&raw mut MEM.b_curve).cast::<f32>();
+        let kp = keys.as_ptr();
+        let kn = keys.len();
+        let k_first = *kp;
+        let k_last = *kp.add(kn - 1);
+        let s_first = *bc.add(k_first) / default_b(k_first);
+        if kn == 1 {
+            for m in lo..=hi { *bc.add(m) = default_b(m) * s_first; }
             return;
         }
-        let s_last = MEM.b_curve[k_last] / default_b(k_last);
+        let s_last = *bc.add(k_last) / default_b(k_last);
         let mut seg = 0usize;
         for m in lo..=hi {
             if m <= k_first {
-                MEM.b_curve[m] = default_b(m) * s_first;
+                *bc.add(m) = default_b(m) * s_first;
             } else if m >= k_last {
-                MEM.b_curve[m] = default_b(m) * s_last;
+                *bc.add(m) = default_b(m) * s_last;
             } else {
-                while seg + 1 < keys.len() && keys[seg + 1] <= m { seg += 1; }
-                let k1 = keys[seg];
-                let k2 = keys[seg + 1];
+                while seg + 1 < kn && *kp.add(seg + 1) <= m { seg += 1; }
+                let k1 = *kp.add(seg);
+                let k2 = *kp.add(seg + 1);
                 if k1 == m || k1 == k2 { continue; }
-                let lb1 = log2_sym(MEM.b_curve[k1]);
-                let lb2 = log2_sym(MEM.b_curve[k2]);
+                let lb1 = log2_sym(*bc.add(k1));
+                let lb2 = log2_sym(*bc.add(k2));
                 let pct = ((m - k1) as f32) / ((k2 - k1) as f32);
-                MEM.b_curve[m] = exp2_f32(lb1 + pct * (lb2 - lb1));
+                *bc.add(m) = exp2_f32(lb1 + pct * (lb2 - lb1));
             }
         }
     }
@@ -407,7 +410,7 @@ pub extern "C" fn interpolate_b_curve() -> i32 {
         let mut n = 0usize;
         for m in 21..=108 {
             if MEM.b_curve[m] > 0.0 {
-                keys[n] = m;
+                *keys.as_mut_ptr().add(n) = m;
                 n += 1;
             }
         }
@@ -586,7 +589,7 @@ pub extern "C" fn calculate_optimal_curve() {
         let _ = ref_hz;
         let mut pc = 9usize; // 21 % 12 == 9 (A0)
         for m in 21..=108 {
-            MEM.stretch[m] = scrub_f32(x[m] * mult + MEM.temperament[pc]);
+            MEM.stretch[m] = scrub_f32(*x.as_ptr().add(m) * mult + *(&raw const MEM.temperament).cast::<f32>().add(pc));
             pc += 1;
             if pc == 12 { pc = 0; }
         }
@@ -1484,9 +1487,10 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
 fn refine_peak_bin(k: usize) -> f32 {
     unsafe {
         if k == 0 || k + 1 >= HALF_FFT { return k as f32; }
-        let y0 = MEM.fft_mag[k - 1];
-        let y1 = MEM.fft_mag[k];
-        let y2 = MEM.fft_mag[k + 1];
+        let mp = (&raw const MEM.fft_mag).cast::<f32>();
+        let y0 = *mp.add(k - 1);
+        let y1 = *mp.add(k);
+        let y2 = *mp.add(k + 1);
         // On a full 32768-pt Hann window, adjacent linear magnitudes satisfy the exact
         // closed-form identity (Grandke): a_{+-1}/a_0 = (1 +- d)/(2 -+ d) -> 0.000 bin bias.
         // Fall back to parabolic dB during onset-shortened zero-padded windows.
@@ -1512,9 +1516,9 @@ fn refine_peak_bin(k: usize) -> f32 {
 #[inline(never)]
 fn local_prominence(k: usize) -> f32 {
     unsafe {
-        let db = MEM.fft_mag[k];
+        let p = (&raw const MEM.fft_mag).cast::<f32>();
+        let db = *p.add(k);
         if k >= 11 && k + 10 <= HALF_FFT - 2 {
-            let p = (&raw const MEM.fft_mag).cast::<f32>();
             let sum = (*p.add(k - 10) + *p.add(k - 9) + *p.add(k - 8) + *p.add(k - 7)
                 + *p.add(k - 6) + *p.add(k - 5) + *p.add(k - 4))
                 + (*p.add(k + 4) + *p.add(k + 5) + *p.add(k + 6) + *p.add(k + 7)
@@ -1526,8 +1530,8 @@ fn local_prominence(k: usize) -> f32 {
         let hi1 = (k + 4).min(HALF_FFT - 2);
         let hi2 = (k + 10).min(HALF_FFT - 2);
         let mut sum = 0.0f32;
-        for i in lo1..=lo2 { sum += MEM.fft_mag[i]; }
-        for i in hi1..=hi2 { sum += MEM.fft_mag[i]; }
+        for i in lo1..=lo2 { sum += *p.add(i); }
+        for i in hi1..=hi2 { sum += *p.add(i); }
         let cnt = ((lo2 - lo1 + 1) + (hi2 - hi1 + 1)) as f32;
         if cnt > 0.0 { db - (sum / cnt) } else { 0.0 }
     }
@@ -1617,7 +1621,7 @@ unsafe fn eval_template_candidate(
             if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
         }
         let p_prom = local_prominence(bk);
-        let p_snr = bdb - MEM.noise_floor[bk];
+        let p_snr = bdb - *(&raw const MEM.noise_floor).cast::<f32>().add(bk);
         let sub_cand_mid = m > 48 && peak_freq > f_et * 1.8 && fn_est < peak_freq * 0.90;
         let sub_cand_bass = m <= 36 && peak_freq > 200.0;
         let rel_floor = if sub_cand_mid {
@@ -1677,11 +1681,11 @@ unsafe fn eval_template_candidate(
 }
 
 #[inline(never)]
-fn insert_peak(
-    bins: &mut [usize],
-    dbs: &mut [f32],
-    snrs: &mut [f32],
-    scores: &mut [f32],
+unsafe fn insert_peak(
+    bins: *mut usize,
+    dbs: *mut f32,
+    snrs: *mut f32,
+    scores: *mut f32,
     cnt: &mut usize,
     cap: usize,
     k: usize,
@@ -1691,53 +1695,55 @@ fn insert_peak(
 ) {
     let n = *cnt;
     for j in 0..n {
-        let diff = if k > bins[j] { k - bins[j] } else { bins[j] - k };
+        let bj = *bins.add(j);
+        let diff = if k > bj { k - bj } else { bj - k };
         if diff <= 4 {
-            if score > scores[j] {
-                bins[j] = k; dbs[j] = db; snrs[j] = snr; scores[j] = score;
+            if score > *scores.add(j) {
+                *bins.add(j) = k; *dbs.add(j) = db; *snrs.add(j) = snr; *scores.add(j) = score;
             }
             return;
         }
     }
     if n < cap {
-        bins[n] = k; dbs[n] = db; snrs[n] = snr; scores[n] = score;
+        *bins.add(n) = k; *dbs.add(n) = db; *snrs.add(n) = snr; *scores.add(n) = score;
         *cnt = n + 1;
     } else {
         let mut min_j = 0usize;
-        for j in 1..cap { if scores[j] < scores[min_j] { min_j = j; } }
-        if score > scores[min_j] {
-            bins[min_j] = k; dbs[min_j] = db; snrs[min_j] = snr; scores[min_j] = score;
+        for j in 1..cap { if *scores.add(j) < *scores.add(min_j) { min_j = j; } }
+        if score > *scores.add(min_j) {
+            *bins.add(min_j) = k; *dbs.add(min_j) = db; *snrs.add(min_j) = snr; *scores.add(min_j) = score;
         }
     }
 }
 
 #[inline(never)]
-fn merge_peaks(
-    top_bins: &mut [usize; 12],
-    top_dbs: &mut [f32; 12],
-    top_snrs: &mut [f32; 12],
-    top_scores: &mut [f32; 12],
+unsafe fn merge_peaks(
+    top_bins: *mut usize,
+    top_dbs: *mut f32,
+    top_snrs: *mut f32,
+    top_scores: *mut f32,
     top_cnt: &mut usize,
-    src_bins: &[usize; 2],
-    src_dbs: &[f32; 2],
-    src_snrs: &[f32; 2],
-    src_scores: &[f32; 2],
+    src_bins: *const usize,
+    src_dbs: *const f32,
+    src_snrs: *const f32,
+    src_scores: *const f32,
     src_cnt: usize,
 ) {
     for i in 0..src_cnt {
-        let sk = src_bins[i];
+        let sk = *src_bins.add(i);
         let mut present = false;
-        for j in 0..*top_cnt {
-            let diff = if sk > top_bins[j] { sk - top_bins[j] } else { top_bins[j] - sk };
+        let tc = *top_cnt;
+        for j in 0..tc {
+            let tj = *top_bins.add(j);
+            let diff = if sk > tj { sk - tj } else { tj - sk };
             if diff <= 4 { present = true; break; }
         }
-        if !present && *top_cnt < 12 {
-            let t = *top_cnt;
-            top_bins[t] = sk;
-            top_dbs[t] = src_dbs[i];
-            top_snrs[t] = src_snrs[i];
-            top_scores[t] = src_scores[i];
-            *top_cnt = t + 1;
+        if !present && tc < 12 {
+            *top_bins.add(tc) = sk;
+            *top_dbs.add(tc) = *src_dbs.add(i);
+            *top_snrs.add(tc) = *src_snrs.add(i);
+            *top_scores.add(tc) = *src_scores.add(i);
+            *top_cnt = tc + 1;
         }
     }
 }
@@ -1767,7 +1773,7 @@ fn check_sub_harm_comb(
             let lo = cb.saturating_sub(tol).max(min_bin);
             let hi = (cb + tol).min(HALF_FFT - 2);
             for kk in lo..=hi {
-                let mdb = MEM.fft_mag[kk];
+                let mdb = *(&raw const MEM.fft_mag).cast::<f32>().add(kk);
                 let pr = local_prominence(kk);
                 if mdb > db_floor && pr >= min_prom {
                     if n_h <= harm_cap { harm_hits += 1; }
@@ -1788,8 +1794,9 @@ fn find_peak_bin(lo: usize, hi: usize) -> (usize, f32) {
     unsafe {
         let mut bk = lo;
         let mut bdb = -150.0f32;
+        let mag = (&raw const MEM.fft_mag).cast::<f32>();
         for kk in lo..=hi {
-            let v = MEM.fft_mag[kk];
+            let v = *mag.add(kk);
             if v > bdb { bdb = v; bk = kk; }
         }
         (bk, bdb)
@@ -1887,11 +1894,11 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         0.0
                     };
                     let score = db + 0.85 * prom.min(28.0) + treble_boost;
-                    insert_peak(&mut top_bins, &mut top_dbs, &mut top_snrs, &mut top_scores, &mut top_cnt, GLOBAL_K, k, db, snr, score);
+                    insert_peak(top_bins.as_mut_ptr(), top_dbs.as_mut_ptr(), top_snrs.as_mut_ptr(), top_scores.as_mut_ptr(), &mut top_cnt, GLOBAL_K, k, db, snr, score);
                     if freq >= 250.0 && freq <= 1200.0 {
-                        insert_peak(&mut mid_bins, &mut mid_dbs, &mut mid_snrs, &mut mid_scores, &mut mid_cnt, 2, k, db, snr, score);
+                        insert_peak(mid_bins.as_mut_ptr(), mid_dbs.as_mut_ptr(), mid_snrs.as_mut_ptr(), mid_scores.as_mut_ptr(), &mut mid_cnt, 2, k, db, snr, score);
                     } else if freq > 1200.0 {
-                        insert_peak(&mut hi_bins, &mut hi_dbs, &mut hi_snrs, &mut hi_scores, &mut hi_cnt, 2, k, db, snr, score);
+                        insert_peak(hi_bins.as_mut_ptr(), hi_dbs.as_mut_ptr(), hi_snrs.as_mut_ptr(), hi_scores.as_mut_ptr(), &mut hi_cnt, 2, k, db, snr, score);
                     }
                 }
             }
@@ -1899,8 +1906,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
 
 
         // Merge preserved mid-register and high-register peaks into top_bins if not already present
-        merge_peaks(&mut top_bins, &mut top_dbs, &mut top_snrs, &mut top_scores, &mut top_cnt, &mid_bins, &mid_dbs, &mid_snrs, &mid_scores, mid_cnt);
-        merge_peaks(&mut top_bins, &mut top_dbs, &mut top_snrs, &mut top_scores, &mut top_cnt, &hi_bins, &hi_dbs, &hi_snrs, &hi_scores, hi_cnt);
+        merge_peaks(top_bins.as_mut_ptr(), top_dbs.as_mut_ptr(), top_snrs.as_mut_ptr(), top_scores.as_mut_ptr(), &mut top_cnt, mid_bins.as_ptr(), mid_dbs.as_ptr(), mid_snrs.as_ptr(), mid_scores.as_ptr(), mid_cnt);
+        merge_peaks(top_bins.as_mut_ptr(), top_dbs.as_mut_ptr(), top_snrs.as_mut_ptr(), top_scores.as_mut_ptr(), &mut top_cnt, hi_bins.as_ptr(), hi_dbs.as_ptr(), hi_snrs.as_ptr(), hi_scores.as_ptr(), hi_cnt);
 
 
         if top_cnt == 0 {
@@ -1912,7 +1919,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         // 50/60 Hz AC mains hum line if it is within 6 dB (fixes C5 + 60/120 Hz hum and Vel01 rumble!)
         let mut best_p = 0usize;
         for j in 1..top_cnt {
-            if top_scores[j] > top_scores[best_p] { best_p = j; }
+            if *top_scores.as_ptr().add(j) > *top_scores.as_ptr().add(best_p) { best_p = j; }
         }
         let p0_freq = (top_bins[best_p] as f32) * bin_hz;
         let is_ac_hum = (p0_freq > 58.8 && p0_freq < 61.2) || (p0_freq > 48.8 && p0_freq < 51.2);
@@ -1936,7 +1943,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
             let max_drop = if unharmonic_rumble || unharmonic_thump { 65.0 } else if is_ac_hum { 58.0 } else { 14.0 };
             for j in 0..top_cnt {
                 if j == best_p { continue; }
-                let fj = (top_bins[j] as f32) * bin_hz;
+                let fj = (*top_bins.as_ptr().add(j) as f32) * bin_hz;
                 let is_hum_2x = (fj > 97.5 && fj < 102.5) || (fj > 117.5 && fj < 122.5);
                 let prom_j = local_prominence(top_bins[j]);
                 let strong_enough = if is_low_thump {
@@ -1970,7 +1977,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 let mut anchor_db = top_dbs[best_p];
                 for j in 0..top_cnt {
                     if j == best_p { continue; }
-                    let fj = (top_bins[j] as f32) * bin_hz;
+                    let fj = (*top_bins.as_ptr().add(j) as f32) * bin_hz;
                     if fj < 350.0 || fj >= p_freq * 0.65 { continue; }
                     if top_dbs[j] <= anchor_db { continue; }
                     let ratio = p_freq / fj;
@@ -1982,7 +1989,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         let mut support = 0i32;
                         for q in 0..top_cnt {
                             if q == j || q == best_p { continue; }
-                            let fq = (top_bins[q] as f32) * bin_hz;
+                            let fq = (*top_bins.as_ptr().add(q) as f32) * bin_hz;
                             if fq <= fj * 1.15 || fq >= p_freq * 0.92 { continue; }
                             let rq = fq / fj;
                             let nq = (rq + 0.5) as i32;
@@ -2087,7 +2094,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 let diff = if k > peak_bin { k - peak_bin } else { peak_bin - k };
                 if diff <= 4 { continue; }
                 let db = MEM.fft_mag[k];
-                if db > peak_db - 30.0 && db >= MEM.fft_mag[k - 1] && db >= MEM.fft_mag[k + 1] {
+                let mp = (&raw const MEM.fft_mag).cast::<f32>();
+                if db > peak_db - 30.0 && db >= *mp.add(k - 1) && db >= *mp.add(k + 1) {
                     if local_prominence(k) >= 5.0 {
                         other_strong_peaks += 1;
                         if other_strong_peaks >= 2 { break; }
@@ -2268,7 +2276,7 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                 let lo = expected_bin.saturating_sub(search_r).max(1);
                 let hi = (expected_bin + search_r).min(HALF_FFT - 2);
                 let (b_k, b_db) = find_peak_bin(lo, hi);
-                let h_snr = b_db - MEM.noise_floor[b_k];
+                let h_snr = b_db - *(&raw const MEM.noise_floor).cast::<f32>().add(b_k);
                 let h_prom = local_prominence(b_k);
                 let h_freq = refine_peak_bin(b_k) * bin_hz;
                 MEM.harmonics[base] = h_freq;
@@ -2283,9 +2291,9 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     let w = rel * rel * (1.0 / (0.6 + 0.1 * n));
                     let x = n * n;
                     let y = (h_freq / n) * (h_freq / n);
-                    p_n[valid_harmonics] = n;
-                    p_f[valid_harmonics] = h_freq;
-                    p_w[valid_harmonics] = w;
+                    *p_n.as_mut_ptr().add(valid_harmonics) = n;
+                    *p_f.as_mut_ptr().add(valid_harmonics) = h_freq;
+                    *p_w.as_mut_ptr().add(valid_harmonics) = w;
                     valid_harmonics += 1;
                     sw += w; sx += w * x; sy += w * y; sxx += w * x * x; sxy += w * x * y;
                     let f_est_n = h_freq / (n * sqrt_f32(1.0 + best_b_prior * n * n));
@@ -2322,12 +2330,13 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                     let mut rsw = 0.0f32; let mut rsx = 0.0f32; let mut rsy = 0.0f32;
                     let mut rsxx = 0.0f32; let mut rsxy = 0.0f32; let mut rin = 0usize;
                     for i in 0..valid_harmonics {
-                        let n = p_n[i];
+                        let n = *p_n.as_ptr().add(i);
+                        let fi = *p_f.as_ptr().add(i);
                         let f_fit = n * f0_init * sqrt_f32(1.0 + b_init * n * n);
-                        if f_fit > 0.0 && (p_f[i] - f_fit).abs() <= f_fit * 0.022 {
-                            let w = p_w[i];
+                        if f_fit > 0.0 && (fi - f_fit).abs() <= f_fit * 0.022 {
+                            let w = *p_w.as_ptr().add(i);
                             let x = n * n;
-                            let y = (p_f[i] / n) * (p_f[i] / n);
+                            let y = (fi / n) * (fi / n);
                             rsw += w; rsx += w * x; rsy += w * y; rsxx += w * x * x; rsxy += w * x * y;
                             rin += 1;
                         }
