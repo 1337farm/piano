@@ -128,13 +128,14 @@ function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0, dtScale = 1.0,
     const segments = 12 * (AppState.strobeGear || 1);
     const phase = Math.atan2(pllIm, pllRe);
     if (status > 0) {
+        const arcStep = (Math.PI * 2) / segments;
         const dPhase = UiPhysics.clampStrobeStep(cents, AppState.strobeGear || 1, dtScale, reducedMotion);
         Globals.strobePhase = (Globals.strobePhase + dPhase) % (Math.PI * 2);
         const angleBase = Globals.strobePhase + phase * 0.25;
-        strobeCtx.globalAlpha = reducedMotion ? 0.45 : 1.0;
+        const atClamp = Math.abs(dPhase) >= arcStep * (reducedMotion ? 0.119 : 0.249);
+        strobeCtx.globalAlpha = reducedMotion ? 0.45 : (atClamp ? 0.65 : 1.0);
         strobeCtx.strokeStyle = Math.abs(cents) < 1.5 ? Globals.cachedColors.calibratedNotes : Globals.cachedColors.active;
         strobeCtx.lineWidth = 8;
-        const arcStep = (Math.PI * 2) / segments;
         const sr = r - 12;
         strobeCtx.beginPath();
         for (let i = 0; i < segments; i++) {

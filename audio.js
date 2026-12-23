@@ -272,7 +272,8 @@ export function tickMain(now = performance.now()) {
     // Zero-rAF event-driven adaptive cadence (60/90/120 Hz): sleep completely when idle.
     if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw)) {
         const elapsed = performance.now() - now;
-        frameGov.record(elapsed, dtMs, now);
+        const isTransient = !!Globals.forceGraphRedraw;
+        frameGov.record(elapsed, dtMs, now, isTransient);
         Globals.loopFrameId = setTimeout(tickMain, frameGov.nextDelayMs(elapsed));
     } else {
         lastTickMs = 0;

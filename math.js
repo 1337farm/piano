@@ -259,8 +259,10 @@ export function createFrameGovernor({ initialHz = 90, reducedMotion = false } = 
     let promoteWork = _PROMOTE_WORK_MS[tierIdx];
     let promoteDt = _PROMOTE_DT_MS[tierIdx];
     let lastChangeMs = -Infinity;
+    let lastDelay = budget;
+    let emaWork = 0;
+    let emaOvershoot = 0;
     let slowCount = 0;
-    let okCount = 0;
     let promoteStreak = 0;
 
     function setTier(idx, nowMs) {
@@ -273,37 +275,56 @@ export function createFrameGovernor({ initialHz = 90, reducedMotion = false } = 
         promoteDt = _PROMOTE_DT_MS[idx];
         lastChangeMs = nowMs;
         slowCount = 0;
-        okCount = 0;
         promoteStreak = 0;
+        emaOvershoot = 0;
     }
 
     return {
         get targetHz() { return hz; },
         get budgetMs() { return budget; },
-        // O(1), zero-allocation hot path: scalar compares + integer counters only (no arrays, no sorts, no div).
-        record(workMs, dtMs, nowMs = 0) {
+        get emaWorkMs() { return emaWork; },
+        get emaOvershootMs() { return emaOvershoot; },
+        // O(1), zero-allocation hot path: EWMA work + damped timer overshoot + asymmetric spike immunity.
+        record(workMs, dtMs, nowMs = 0, transient = false) {
             if (reducedMotion) return 60;
             const w = workMs > 0 ? workMs : 0;
             const dt = dtMs > 0 ? dtMs : budget;
 
-            if (w > slowWork || dt > slowDt) {
+            // Track damped OS timer overshoot (clamped to [0, 20] ms so background stalls never poison it)
+            const rawOv = dt - lastDelay;
+            if (rawOv > 0) {
+                const ov = rawOv < 20 ? rawOv : 20;
+                emaOvershoot += (ov - emaOvershoot) * 0.125;
+            } else {
+                emaOvershoot *= 0.875;
+            }
+
+            // Transient UI work (e.g., graph redraw / overlay open) must not demote a healthy display tier
+            if (transient) return hz;
+
+            emaWork += (w - emaWork) * 0.125;
+
+            const workOver = w > slowWork;
+            const dtOver = dt > slowDt;
+            if (workOver || dtOver) {
                 slowCount++;
-                okCount = 0;
-                promoteStreak = 0;
-                if (slowCount >= 4 && tierIdx > 0 && (nowMs - lastChangeMs) >= 1500) {
+                promoteStreak = promoteStreak > 3 ? promoteStreak - 3 : 0;
+                const sustained = (slowCount >= 6 && emaWork > slowWork) || slowCount >= 8;
+                if (sustained && tierIdx > 0 && (nowMs - lastChangeMs) >= 1500) {
                     setTier(tierIdx - 1, nowMs);
                 }
                 return hz;
             }
 
             if (slowCount > 0) slowCount--;
-            okCount++;
             if (tierIdx < 2) {
-                if (w <= promoteWork && dt <= promoteDt) {
+                if (emaWork <= promoteWork && dt <= promoteDt) {
                     promoteStreak++;
-                    if (promoteStreak >= 24 && okCount >= 24 && (nowMs - lastChangeMs) >= 3000) {
+                    if (promoteStreak >= 24 && (nowMs - lastChangeMs) >= 3000) {
                         setTier(tierIdx + 1, nowMs);
                     }
+                } else if (promoteStreak > 3) {
+                    promoteStreak -= 3;
                 } else {
                     promoteStreak = 0;
                 }
@@ -311,8 +332,11 @@ export function createFrameGovernor({ initialHz = 90, reducedMotion = false } = 
             return hz;
         },
         nextDelayMs(elapsedMs = 0) {
-            const d = budget - (elapsedMs > 0 ? elapsedMs : 0);
-            return d > 2 ? (d + 0.5) | 0 : 2;
+            const e = elapsedMs > 0 ? elapsedMs : 0;
+            const d = budget - e - emaOvershoot * 0.5;
+            const clamped = d > 2 ? (d + 0.5) | 0 : 2;
+            lastDelay = clamped;
+            return clamped;
         }
     };
 }

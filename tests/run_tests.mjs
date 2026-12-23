@@ -1192,15 +1192,34 @@ await test('FrameGovernor adapts 60/90/120 Hz and clampStrobeStep prevents wagon
   const two120 = UiPhysics.stepNeedle(UiPhysics.stepNeedle(0, 10, 0.5), 10, 0.5);
   assert.ok(Math.abs(one60 - two120) < 1e-6, 'dtScale easing mismatch');
 
-  // Governor: starts at 90 Hz, promotes to 120 Hz under headroom, drops to 90/60 Hz under throttle
+  // Governor: starts at 90 Hz, leaky promotion to 120 Hz survives 1 blip, ignores 4-frame transient burst & overlay flag
   const gov = createFrameGovernor({ initialHz: 90, reducedMotion: false });
   assert.equal(gov.targetHz, 90);
-  for (let i = 0; i < 24; i++) gov.record(1.0, 11.1, 4000 + i * 11);
-  assert.equal(gov.targetHz, 120, 'should promote 90 -> 120 Hz with low workMs');
-  for (let i = 0; i < 4; i++) gov.record(6.0, 14.0, 7000 + i * 14);
-  assert.equal(gov.targetHz, 90, 'should demote 120 -> 90 Hz on slow frames');
-  for (let i = 0; i < 4; i++) gov.record(8.0, 18.0, 9000 + i * 18);
-  assert.equal(gov.targetHz, 60, 'should demote 90 -> 60 Hz on heavy throttling');
+  for (let i = 0; i < 20; i++) gov.record(1.0, 11.1, 4000 + i * 11);
+  gov.record(3.0, 12.0, 4220); // single blip decays streak (-3) instead of full reset
+  for (let i = 0; i < 8; i++) gov.record(1.0, 11.1, 4231 + i * 11);
+  assert.equal(gov.targetHz, 120, 'leaky streak should still promote 90 -> 120 Hz');
+
+  // 4-frame transient burst at 120 Hz MUST NOT demote a healthy tier
+  for (let i = 0; i < 4; i++) gov.record(6.0, 14.0, 6000 + i * 14);
+  assert.equal(gov.targetHz, 120, '4-frame transient burst must not demote 120 Hz');
+
+  // Transient UI/overlay redraw frames MUST NOT demote either
+  for (let i = 0; i < 10; i++) gov.record(12.0, 20.0, 6200 + i * 20, true);
+  assert.equal(gov.targetHz, 120, 'transient overlay flag must not demote');
+
+  // Sustained slow frames demote 120 -> 90 -> 60 Hz
+  for (let i = 0; i < 16; i++) gov.record(6.5, 14.0, 7000 + i * 14);
+  assert.equal(gov.targetHz, 90, 'sustained pressure should demote 120 -> 90 Hz');
+  for (let i = 0; i < 16; i++) gov.record(9.0, 18.0, 9000 + i * 18);
+  assert.equal(gov.targetHz, 60, 'sustained heavy throttling should demote 90 -> 60 Hz');
+
+  // Overshoot compensation shortens next delay smoothly without going below 2 ms
+  const ovGov = createFrameGovernor({ initialHz: 120, reducedMotion: false });
+  const baseDelay = ovGov.nextDelayMs(0.5);
+  for (let i = 0; i < 16; i++) ovGov.record(0.5, baseDelay + 2.5, 1000 + i * 10);
+  assert.ok(ovGov.nextDelayMs(0.5) < baseDelay, 'overshoot compensation must tighten delay');
+
   const rmGov = createFrameGovernor({ initialHz: 120, reducedMotion: true });
   assert.equal(rmGov.targetHz, 60, 'reducedMotion must cap at 60 Hz');
 });
