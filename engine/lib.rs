@@ -585,8 +585,11 @@ pub extern "C" fn calculate_optimal_curve() {
 
 
         let _ = ref_hz;
+        let mut pc = 9usize; // 21 % 12 == 9 (A0)
         for m in 21..=108 {
-            MEM.stretch[m] = scrub_f32(x[m] * mult + MEM.temperament[m % 12]);
+            MEM.stretch[m] = scrub_f32(x[m] * mult + MEM.temperament[pc]);
+            pc += 1;
+            if pc == 12 { pc = 0; }
         }
     }
 }
@@ -1319,6 +1322,118 @@ fn reset_no_lock() -> i32 {
     }
 }
 
+#[inline(never)]
+unsafe fn eval_template_candidate(
+    m: usize,
+    f_et: f32,
+    b_try: f32,
+    max_n: usize,
+    peak_freq: f32,
+    peak_db: f32,
+    min_bin: usize,
+    bin_hz: f32,
+    bass_snr_min: f32,
+) -> f32 {
+    let mut explains_peak = false;
+    for n_p in 1..=20 {
+        let nf = n_p as f32;
+        let fp = nf * f_et * sqrt_f32(1.0 + b_try * nf * nf);
+        if (fp - peak_freq).abs() <= peak_freq * 0.045 {
+            explains_peak = true;
+            break;
+        }
+        if fp > peak_freq * 1.15 { break; }
+    }
+    if !explains_peak { return -1e9; }
+
+    let mut score = 0.0f32;
+    let mut matched = 0i32;
+    let mut odd_e = 0.0f32;
+    let mut even_e = 0.0f32;
+    let mut has_f1 = false;
+    let mut has_low_strong = false;
+    let mut has_bass_low = false;
+    let mut odd_low = 0i32;
+
+    let max_fn = if m >= 84 { 10500.0 } else { 4600.0 };
+    let inv_bin_hz = 1.0 / bin_hz;
+    let max_sr = ((f_et * 0.40) * inv_bin_hz) as usize;
+    let max_sr_clamped = max_sr.max(2);
+
+    for n_i in 1..=max_n {
+        let n = n_i as f32;
+        let fn_est = n * f_et * sqrt_f32(1.0 + b_try * n * n);
+        if fn_est > max_fn { break; }
+        let exp_bin = (fn_est * inv_bin_hz) as usize;
+        if exp_bin < min_bin || exp_bin >= HALF_FFT - 3 { continue; }
+        let sr = (((exp_bin as f32) * 0.036) as usize).max(2).min(max_sr_clamped).min(16);
+        let lo = exp_bin.saturating_sub(sr).max(1);
+        let hi = (exp_bin + sr).min(HALF_FFT - 2);
+        let mut bk = lo;
+        let mut bdb = -150.0f32;
+        for kk in lo..=hi {
+            if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
+        }
+        let p_prom = local_prominence(bk);
+        let p_snr = bdb - MEM.noise_floor[bk];
+        let sub_cand_mid = m > 48 && peak_freq > f_et * 1.8 && fn_est < peak_freq * 0.90;
+        let sub_cand_bass = m <= 36 && peak_freq > 200.0;
+        let rel_floor = if sub_cand_mid {
+            peak_db - 20.0
+        } else if m <= 48 && peak_freq > 400.0 {
+            peak_db - 22.0
+        } else if sub_cand_bass {
+            peak_db - 26.0
+        } else {
+            peak_db - 36.0
+        };
+        let min_p_prom = if sub_cand_mid {
+            8.0
+        } else if m <= 48 && peak_freq > 400.0 {
+            7.5
+        } else if sub_cand_bass {
+            6.0
+        } else {
+            4.5
+        };
+        if p_prom >= min_p_prom && p_snr >= bass_snr_min && bdb > rel_floor {
+            matched += 1;
+            if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
+            if (n_i == 2 || n_i == 3) && bdb > peak_db - 26.0 && p_prom >= 6.0 { has_low_strong = true; }
+            if n_i <= 4 && bdb > peak_db - 22.0 && p_prom >= 5.5 { has_bass_low = true; }
+            if n_i == 3 || n_i == 5 || n_i == 7 { odd_low += 1; }
+            let rel_db = (bdb - (peak_db - 38.0)).max(0.0);
+            if (n_i & 1) == 1 { odd_e += rel_db; } else { even_e += rel_db; }
+            let w = if n_i == 1 { 1.25 } else { 1.0 };
+            score += w * (rel_db + 0.45 * p_prom);
+        } else {
+            if m >= 65 && (n_i == 3 || n_i == 4) {
+                score -= 6.0;
+            } else if m > 36 && n_i <= 4 {
+                score -= 24.0;
+            } else if m <= 36 && n_i >= 3 && n_i <= 9 {
+                score -= 14.0;
+            } else if n_i >= 2 && n_i <= 6 {
+                score -= 12.0;
+            }
+        }
+    }
+
+    if m <= 36 {
+        let min_m = if peak_freq > 400.0 { 9 } else if peak_freq > 200.0 { 7 } else { 4 };
+        let min_odd = if peak_freq > 200.0 { 2 } else { 1 };
+        let min_odd_ratio = if peak_freq > f_et * 1.8 { 0.55 } else { 0.25 };
+        if matched < min_m || odd_low < min_odd || odd_e < min_odd_ratio * even_e { return -1e9; }
+        if peak_freq > f_et * 1.8 && !has_f1 && !has_bass_low { return -1e9; }
+    } else {
+        if !has_f1 && (matched < 4 || !has_low_strong) { return -1e9; }
+        if !has_f1 && odd_e < 0.55 * even_e { return -1e9; }
+        if peak_freq > f_et * 1.8 && odd_e < 0.55 * even_e { return -1e9; }
+    }
+
+    score + 0.25 * (m as f32)
+}
+
 #[no_mangle]
 pub extern "C" fn process_audio(ring_head: i32) -> i32 {
     unsafe {
@@ -1853,109 +1968,9 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
 
                 for &b_try in &b_list {
                     if b_try < 0.0 { continue; }
-
-
-                    let mut explains_peak = false;
-                    for n_p in 1..=20 {
-                        let nf = n_p as f32;
-                        let fp = nf * f_et * sqrt_f32(1.0 + b_try * nf * nf);
-                        if (fp - peak_freq).abs() <= peak_freq * 0.045 {
-                            explains_peak = true;
-                            break;
-                        }
-                        if fp > peak_freq * 1.15 { break; }
-                    }
-                    if !explains_peak { continue; }
-
-
-                    let mut score = 0.0f32;
-                    let mut matched = 0i32;
-                    let mut odd_e = 0.0f32;
-                    let mut even_e = 0.0f32;
-                    let mut has_f1 = false;
-                    let mut has_low_strong = false;
-                    let mut has_bass_low = false;
-                    let mut odd_low = 0i32;
-
-
-                    for n_i in 1..=max_n {
-                        let n = n_i as f32;
-                        let fn_est = n * f_et * sqrt_f32(1.0 + b_try * n * n);
-                        let max_fn = if m >= 84 { 10500.0 } else { 4600.0 };
-                        if fn_est > max_fn { break; }
-                        let exp_bin = (fn_est / bin_hz) as usize;
-                        if exp_bin < min_bin || exp_bin >= HALF_FFT - 3 { continue; }
-                        let max_sr = ((f_et * 0.40) / bin_hz) as usize;
-                        let sr = (((exp_bin as f32) * 0.036) as usize).max(2).min(max_sr.max(2)).min(16);
-                        let lo = exp_bin.saturating_sub(sr).max(1);
-                        let hi = (exp_bin + sr).min(HALF_FFT - 2);
-                        let mut bk = lo;
-                        let mut bdb = -150.0f32;
-                        for kk in lo..=hi {
-                            if MEM.fft_mag[kk] > bdb { bdb = MEM.fft_mag[kk]; bk = kk; }
-                        }
-                        let p_prom = local_prominence(bk);
-                        let p_snr = bdb - MEM.noise_floor[bk];
-                        let sub_cand_mid = m > 48 && peak_freq > f_et * 1.8 && fn_est < peak_freq * 0.90;
-                        let sub_cand_bass = m <= 36 && peak_freq > 200.0;
-                        let rel_floor = if sub_cand_mid {
-                            peak_db - 20.0
-                        } else if m <= 48 && peak_freq > 400.0 {
-                            peak_db - 22.0
-                        } else if sub_cand_bass {
-                            peak_db - 26.0
-                        } else {
-                            peak_db - 36.0
-                        };
-                        let min_p_prom = if sub_cand_mid {
-                            8.0
-                        } else if m <= 48 && peak_freq > 400.0 {
-                            7.5
-                        } else if sub_cand_bass {
-                            6.0
-                        } else {
-                            4.5
-                        };
-                        if p_prom >= min_p_prom && p_snr >= bass_snr_min && bdb > rel_floor {
-                            matched += 1;
-                            if n_i == 1 && bdb > peak_db - 14.0 { has_f1 = true; }
-                            if (n_i == 2 || n_i == 3) && bdb > peak_db - 26.0 && p_prom >= 6.0 { has_low_strong = true; }
-                            if n_i <= 4 && bdb > peak_db - 22.0 && p_prom >= 5.5 { has_bass_low = true; }
-                            if n_i == 3 || n_i == 5 || n_i == 7 { odd_low += 1; }
-                            let rel_db = (bdb - (peak_db - 38.0)).max(0.0);
-                            if (n_i & 1) == 1 { odd_e += rel_db; } else { even_e += rel_db; }
-                            let w = if n_i == 1 { 1.25 } else { 1.0 };
-                            score += w * (rel_db + 0.45 * p_prom);
-                        } else {
-                            if m >= 65 && (n_i == 3 || n_i == 4) {
-                                score -= 6.0;
-                            } else if m > 36 && n_i <= 4 {
-                                score -= 24.0;
-                            } else if m <= 36 && n_i >= 3 && n_i <= 9 {
-                                score -= 14.0;
-                            } else if n_i >= 2 && n_i <= 6 {
-                                score -= 12.0;
-                            }
-                        }
-                    }
-
-
-                    if m <= 36 {
-                        let min_m = if peak_freq > 400.0 { 9 } else if peak_freq > 200.0 { 7 } else { 4 };
-                        let min_odd = if peak_freq > 200.0 { 2 } else { 1 };
-                        let min_odd_ratio = if peak_freq > f_et * 1.8 { 0.55 } else { 0.25 };
-                        if matched < min_m || odd_low < min_odd || odd_e < min_odd_ratio * even_e { continue; }
-                        if peak_freq > f_et * 1.8 && !has_f1 && !has_bass_low { continue; }
-                    } else {
-                        if !has_f1 && (matched < 4 || !has_low_strong) { continue; }
-                        if !has_f1 && odd_e < 0.55 * even_e { continue; }
-                        if peak_freq > f_et * 1.8 && odd_e < 0.55 * even_e { continue; }
-                    }
-
-
-                    score += 0.25 * (m as f32);
-
-
+                    let score = eval_template_candidate(
+                        m, f_et, b_try, max_n, peak_freq, peak_db, min_bin, bin_hz, bass_snr_min,
+                    );
                     if score > best_key_score {
                         best_key_score = score;
                         best_f0 = f_et;

@@ -58,15 +58,25 @@ function assertCleanRelPath(rel, label) {
   }
 }
 
-async function walkFiles(baseDir, curDir = baseDir, out = []) {
-  const dirents = await fs.readdir(curDir, { withFileTypes: true });
-  for (const d of dirents) {
-    const full = path.join(curDir, d.name);
-    if (d.isDirectory()) {
-      await walkFiles(baseDir, full, out);
-    } else if (d.isFile()) {
-      const rel = path.relative(baseDir, full).split(path.sep).join('/');
-      out.push({ rel, full });
+const MAX_WALK_DEPTH = 32;
+
+async function walkFiles(baseDir) {
+  const out = [];
+  const stack = [{ dir: baseDir, depth: 0 }];
+  while (stack.length > 0) {
+    const { dir, depth } = stack.pop();
+    if (depth > MAX_WALK_DEPTH) {
+      throw new Error(`Directory nesting exceeded MAX_WALK_DEPTH (${MAX_WALK_DEPTH}) at ${dir}`);
+    }
+    const dirents = await fs.readdir(dir, { withFileTypes: true });
+    for (const d of dirents) {
+      const full = path.join(dir, d.name);
+      if (d.isDirectory()) {
+        stack.push({ dir: full, depth: depth + 1 });
+      } else if (d.isFile()) {
+        const rel = path.relative(baseDir, full).split(path.sep).join('/');
+        out.push({ rel, full });
+      }
     }
   }
   return out;

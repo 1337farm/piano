@@ -239,21 +239,46 @@ export function updateGuidedUI() {
     if (lbl) lbl.innerText = midiToName(AppState.guidedTarget);
 }
 
+let cachedChecklistContainer = null;
+let cachedChecklistButtons = null;
+
+function ensureChecklistPool(list) {
+    if (cachedChecklistContainer === list && cachedChecklistButtons) return cachedChecklistButtons;
+    const html = [];
+    for (let m = 21; m <= 108; m++) {
+        html.push(`<button type="button" class="key-chip" data-midi="${m}">${midiToName(m)}</button>`);
+    }
+    list.innerHTML = html.join('');
+    if (!list._checklistBound) {
+        list.onclick = (ev) => {
+            const btn = ev && ev.target && typeof ev.target.closest === 'function'
+                ? ev.target.closest('button[data-midi]')
+                : null;
+            if (!btn) return;
+            const midi = parseInt(btn.getAttribute('data-midi'), 10);
+            if (Number.isFinite(midi) && typeof window !== 'undefined' && window.setGuidedNoteFromList) {
+                window.setGuidedNoteFromList(midi);
+            }
+        };
+        list._checklistBound = true;
+    }
+    cachedChecklistContainer = list;
+    cachedChecklistButtons = typeof list.querySelectorAll === 'function'
+        ? Array.from(list.querySelectorAll('button[data-midi]'))
+        : null;
+    return cachedChecklistButtons;
+}
+
 export function updateChecklistUI() {
     const list = $('checklist-grid');
     if (!list) return;
-    list.innerHTML = '';
-    const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : list;
-    for (let m = 21; m <= 108; m++) {
-        const btn = document.createElement('button');
+    const buttons = ensureChecklistPool(list);
+    if (!buttons || buttons.length !== 88) return;
+    for (let i = 0; i < 88; i++) {
+        const m = 21 + i;
         const mapped = AppState.initialTensionMap && AppState.initialTensionMap[m] > 0;
         const isTarget = AppState.isGuidedMode && AppState.guidedTarget === m;
-        btn.className = `key-chip ${mapped ? 'mapped' : ''} ${isTarget ? 'active-target' : ''}`;
-        btn.innerText = midiToName(m);
-        btn.onclick = () => {
-            if (typeof window !== 'undefined' && window.setGuidedNoteFromList) window.setGuidedNoteFromList(m);
-        };
-        frag.appendChild(btn);
+        const cls = `key-chip ${mapped ? 'mapped' : ''} ${isTarget ? 'active-target' : ''}`;
+        if (buttons[i].className !== cls) buttons[i].className = cls;
     }
-    if (frag !== list) list.appendChild(frag);
 }

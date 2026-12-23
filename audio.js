@@ -37,7 +37,7 @@ export function installLifecycleGuards(onDataVersion, targetDoc, targetWin) {
             onHide();
         } else if (suspendedForHide && !Globals.activeSource && !Globals.isInitializing) {
             suspendedForHide = false;
-            Promise.resolve(startSystem(lastDataVersionCb)).catch(() => {});
+            Promise.resolve(bootAudioPipeline(lastDataVersionCb)).catch(() => {});
         }
     };
     if (doc && typeof doc.addEventListener === 'function') {
@@ -51,15 +51,15 @@ export function installLifecycleGuards(onDataVersion, targetDoc, targetWin) {
 }
 
 export function wakeMainLoop() {
-    if (Globals.isLooping && !Globals.loopFrameId && typeof requestAnimationFrame === 'function') {
-        Globals.loopFrameId = requestAnimationFrame(tickMain);
+    if (Globals.isLooping && !Globals.loopFrameId) {
+        Globals.loopFrameId = setTimeout(tickMain, 0);
     }
 }
 
 export function startDoorbellListener(onDataVersion) {
     if (!Globals.uiI32) return () => {};
     let active = true;
-    // Independent version cursor so 60 Hz rAF tickMain can never steal a frame
+    // Independent version cursor so scheduled UI tickMain can never steal a frame
     // and suppress onDataVersion (telemetry, calibration, pitch-raise, auto-advance).
     const dVer = () => sabIdx(2, 100);
     const dBell = () => sabIdx(3, 101);
@@ -140,6 +140,10 @@ export function spawnWorker(sampleRate = 44100) {
 
 export async function startSystem(onDataVersion) {
     installLifecycleGuards(onDataVersion);
+    return bootAudioPipeline(onDataVersion);
+}
+
+async function bootAudioPipeline(onDataVersion) {
     if (Globals.isInitializing || Globals.activeSource) return;
     Globals.isInitializing = true;
     try {
@@ -178,7 +182,7 @@ export async function startSystem(onDataVersion) {
         Globals.doorbellStop = startDoorbellListener(onDataVersion);
         Globals.isLooping = true;
         Globals.fpsLastTime = performance.now();
-        Globals.loopFrameId = requestAnimationFrame(tickMain);
+        Globals.loopFrameId = setTimeout(tickMain, 0);
     } catch (err) {
         showInfoToast('AUDIO INIT FAILED', err.message || String(err), 4000, true);
         stopAudio();
@@ -190,8 +194,8 @@ export async function startSystem(onDataVersion) {
 
 export function stopAudio() {
     Globals.isLooping = false;
-    if (Globals.loopFrameId && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(Globals.loopFrameId);
+    if (Globals.loopFrameId) {
+        clearTimeout(Globals.loopFrameId);
         Globals.loopFrameId = null;
     }
     if (typeof Globals.doorbellStop === 'function') {
@@ -256,8 +260,8 @@ export function tickMain(now = performance.now()) {
         }
     }
 
-    // Zero-rAF idle sleep: only reschedule when actively animating, redrawing, or measuring FPS.
-    if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw) && typeof requestAnimationFrame === 'function') {
-        Globals.loopFrameId = requestAnimationFrame(tickMain);
+    // Zero-rAF event-driven cadence: sleep completely when idle; step at ~60 Hz only during active decay/redraw.
+    if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw)) {
+        Globals.loopFrameId = setTimeout(tickMain, 16);
     }
 }
