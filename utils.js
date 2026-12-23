@@ -16,6 +16,7 @@ export const sp = (e) => {
 export const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
 export function midiToName(midi) {
+    if (!Number.isFinite(midi)) return '--';
     const m = Math.max(0, Math.min(127, Math.round(midi)));
     const oct = Math.floor(m / 12) - 1;
     return `${noteNames[m % 12]}${oct}`;

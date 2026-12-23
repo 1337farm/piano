@@ -1234,6 +1234,52 @@ await test('FrameGovernor adapts 60/90/120 Hz and clampStrobeStep prevents wagon
   assert.ok(audioSrc.includes('frameGov.reset();'), 'audio.js stopAudio() must reset FrameGovernor state');
 });
 
+await test('full-audit regressions: midiToName NaN, corrupted settings clamping, invalid temperamentIdx fallback', async () => {
+  const { midiToName } = await import('../utils.js');
+  assert.equal(midiToName(NaN), '--');
+  assert.equal(midiToName(Infinity), '--');
+  assert.equal(midiToName(69), 'A4');
+
+  // Corrupted tunerSettings in StorageCache must clamp guidedNote, samplingTier, strobeGear, temperamentIdx
+  const prevSettings = appMod.StorageCache.get('tunerSettings');
+  try {
+    appMod.StorageCache.set('tunerSettings', {
+      guidedNote: 999,
+      samplingTier: 42,
+      strobeGear: 0,
+      temperamentIdx: 99,
+    });
+    appMod.loadSettings();
+    assert.equal(appMod.AppState.guidedTarget, 108, 'guidedTarget must clamp <= 108');
+    assert.equal(appMod.AppState.samplingTier, 0, 'invalid samplingTier must reset to 0');
+    assert.equal(appMod.AppState.strobeGear, 1, 'invalid strobeGear must reset to 1');
+    assert.equal(appMod.AppState.temperamentIdx, 0, 'invalid temperamentIdx must reset to 0');
+  } finally {
+    if (prevSettings === undefined) appMod.StorageCache.remove('tunerSettings');
+    else appMod.StorageCache.set('tunerSettings', prevSettings);
+    appMod.loadSettings();
+  }
+
+  // syncSettingsToWasm must survive out-of-range temperamentIdx without throwing
+  const prevSab = GlobalsRef.uiSab, prevI32 = GlobalsRef.uiI32, prevF32 = GlobalsRef.uiF32, prevReady = GlobalsRef.isWorkerReady, prevIdx = appMod.AppState.temperamentIdx;
+  try {
+    const sab = new SharedArrayBuffer(4096);
+    GlobalsRef.uiSab = sab;
+    GlobalsRef.uiI32 = new Int32Array(sab);
+    GlobalsRef.uiF32 = new Float32Array(sab);
+    GlobalsRef.isWorkerReady = true;
+    appMod.AppState.temperamentIdx = 999;
+    appMod.syncSettingsToWasm();
+    assert.equal(GlobalsRef.uiF32[110], 0, 'invalid temperamentIdx falls back to EQUAL (0c)');
+  } finally {
+    GlobalsRef.uiSab = prevSab;
+    GlobalsRef.uiI32 = prevI32;
+    GlobalsRef.uiF32 = prevF32;
+    GlobalsRef.isWorkerReady = prevReady;
+    appMod.AppState.temperamentIdx = prevIdx;
+  }
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (appMod.__TEST_API__.syncChannel?.close) appMod.__TEST_API__.syncChannel.close();
 process.exit(failed > 0 ? 1 : 0);

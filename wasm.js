@@ -95,7 +95,8 @@ export function syncSettingsToWasm() {
     _uiI32[sabIdx(20, 444)] = AppState.isFrozen ? 1 : 0;
     _uiF32[sabIdx(21, 445)] = Number.isFinite(AppState.floatCents) ? AppState.floatCents : 0.0;
 
-    _uiF32.set(Temperaments[AppState.temperamentIdx].offsets, sabIdx(5, 110));
+    const tempEntry = Temperaments[AppState.temperamentIdx] || Temperaments[0];
+    _uiF32.set(tempEntry.offsets, sabIdx(5, 110));
 
     Atomics.add(_uiI32, sabIdx(7, 400), 1);
 }

@@ -435,10 +435,13 @@ export function loadSettings() {
     if ($('toggle-advanced-btn')) $('toggle-advanced-btn').classList.toggle('active-adv', AppState.isAdvancedOpen);
 
     AppState.isGuidedMode = s.guided;
-    AppState.guidedTarget = s.guidedNote;
-    AppState.isAutoAdvance = s.autoAdvance || false;
-    AppState.samplingTier = s.samplingTier || 0;
-    AppState.strobeGear = s.strobeGear || 1;
+    const gn = Number(s.guidedNote);
+    AppState.guidedTarget = Number.isFinite(gn) ? Math.max(21, Math.min(108, Math.round(gn))) : 60;
+    AppState.isAutoAdvance = Boolean(s.autoAdvance);
+    const st = Number(s.samplingTier);
+    AppState.samplingTier = (Number.isInteger(st) && st >= 0 && st < TIER_SEQUENCES.length) ? st : 0;
+    const sg = Number(s.strobeGear);
+    AppState.strobeGear = (sg === 1 || sg === 2 || sg === 4 || sg === 6) ? sg : 1;
     if (Array.isArray(s.customTemperament) && s.customTemperament.length === 12) {
         const dst = Temperaments[Temperaments.length - 1].offsets;
         for (let i = 0; i < 12; i++) {
@@ -487,7 +490,7 @@ export function loadSettings() {
 export function saveSettings() {
     const getV = (id, fb) => { const el = $(id); return el ? +el.value : fb; };
     const refSl = $('refSlider');
-    const r = refSl ? [432, 440, 442][+refSl.value] : AppState.referencePitch;
+    const r = refSl ? ([432, 440, 442][+refSl.value] ?? AppState.referencePitch) : AppState.referencePitch;
 
     const s = {
         ...SettingsManager.defaults,
@@ -856,15 +859,20 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         };
         window.addEventListener('click', (e) => {
             const target = e && e.target;
+            let dismissed = false;
             const menu = $('dropdown-menu');
             if (menu && menu.classList.contains('show')) {
                 const insideMenu = target && target.closest && target.closest('#dropdown-menu, #menu-btn, #menu-btn-desktop');
-                if (!insideMenu) menu.classList.remove('show');
+                if (!insideMenu) {
+                    menu.classList.remove('show');
+                    dismissed = true;
+                }
             }
             if (target && target.classList && target.classList.contains('overlay') && target.classList.contains('visible')) {
                 target.classList.remove('visible');
+                dismissed = true;
             }
-            startHandler(e);
+            if (!dismissed) startHandler(e);
         });
         window.addEventListener('keydown', (e) => {
             if (e && e.key === 'Escape') closeAllOverlays();
