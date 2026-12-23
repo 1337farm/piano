@@ -53,10 +53,15 @@ function supportsSimd() {
     }
 }
 
-function decodeSabSlots(mod) {
+const RSAB_ELEM_SIZES = [1, 1, 2, 2, 4, 4, 4, 8];
+
+function decodeSabSlots(mod, bufferBytes) {
     const secs = WebAssembly.Module.customSections(mod, 'rattle_sab_layout');
-    if (secs.length === 0) throw new Error('Missing rattle_sab_layout (RSAB v1) custom section');
+    if (secs.length !== 1) {
+        throw new Error(`Expected exactly 1 rattle_sab_layout (RSAB v1) custom section, found ${secs.length}`);
+    }
     const dv = new DataView(secs[0]);
+    if (dv.byteLength < 8) throw new Error('RSAB descriptor truncated (< 8 B header)');
     const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
     const version = dv.getUint16(4, true);
     const count = dv.getUint16(6, true);
@@ -64,11 +69,29 @@ function decodeSabSlots(mod) {
         throw new Error(`Invalid RSAB descriptor (magic=${magic}, v=${version}, len=${dv.byteLength})`);
     }
     const map = {};
+    const seen = new Set();
     for (let i = 0; i < count; i++) {
         const p = 8 + i * 16;
         const id = dv.getUint32(p, true);
         const byteOffset = dv.getUint32(p + 4, true);
-        if ((byteOffset & 3) !== 0) throw new Error(`RSAB slot ${id} offset ${byteOffset} not 4-byte aligned`);
+        const len = dv.getUint32(p + 8, true);
+        const elemType = dv.getUint8(p + 12);
+        const flags = dv.getUint8(p + 13);
+        const reserved = dv.getUint16(p + 14, true);
+        const elemSize = RSAB_ELEM_SIZES[elemType];
+        if (seen.has(id)) throw new Error(`Duplicate RSAB slot id ${id}`);
+        seen.add(id);
+        if (len === 0) throw new Error(`RSAB slot ${id} len must be >= 1`);
+        if (!elemSize) throw new Error(`RSAB slot ${id} unknown elem_type ${elemType}`);
+        if ((flags & ~0x03) !== 0) throw new Error(`RSAB slot ${id} unknown flags 0x${flags.toString(16)}`);
+        if (reserved !== 0) throw new Error(`RSAB slot ${id} non-zero reserved ${reserved}`);
+        if ((byteOffset & 3) !== 0 || byteOffset % elemSize !== 0) {
+            throw new Error(`RSAB slot ${id} offset ${byteOffset} misaligned`);
+        }
+        const end = byteOffset + len * elemSize;
+        if (bufferBytes != null && end > bufferBytes) {
+            throw new Error(`RSAB slot ${id} end ${end} exceeds UI SAB size ${bufferBytes}`);
+        }
         map[id] = byteOffset >>> 2; // 32-bit element index in uiI32 / uiF32
     }
     return map;
@@ -120,7 +143,7 @@ self.onmessage = async (e) => {
                 mod = await WebAssembly.compile(bytes);
                 instance = await WebAssembly.instantiate(mod, {});
             }
-            sab = decodeSabSlots(mod);
+            sab = decodeSabSlots(mod, msg.uiSab ? msg.uiSab.byteLength : null);
             wasm = instance.exports;
 
             const buf = wasm.memory.buffer;

@@ -80,12 +80,7 @@ async function populateDatalist() {
     try {
         const profiles = await StorageDB.getLibraryMetadata();
         const uniqueNames = [...new Set(profiles.filter((p) => p.type === 'named' && p.name).map((p) => p.name))];
-        dl.innerHTML = '';
-        uniqueNames.forEach((n) => {
-            const opt = document.createElement('option');
-            opt.value = n;
-            dl.appendChild(opt);
-        });
+        dl.innerHTML = uniqueNames.map((n) => `<option value="${escapeHtml(n)}"></option>`).join('');
     } catch (e) { console.error(e); }
 }
 
@@ -220,33 +215,37 @@ export async function renderLibrary() {
                 return;
             }
 
-            items.forEach((p) => {
+            const groupKey = type === 'auto' ? 'auto' : 'named';
+            cont.innerHTML = items.map((p) => {
                 const dStr = new Date(p.date).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
                 const distStr = p.dist != null ? `<span class="lib-dist">${escapeHtml(formatDistance(p.dist))}</span>` : '';
                 const nStr = escapeHtml(p.type === 'named' ? (p.name || 'Unnamed Piano') : (p.type === 'quick' ? 'QUICK SAVE' : 'AUTO-SAVE'));
                 const safeNotes = p.notes ? `<div class="lib-notes">${escapeHtml(p.notes)}</div>` : '';
-
-                const item = document.createElement('div');
-                item.className = 'lib-item';
-                const groupKey = type === 'auto' ? 'auto' : 'named';
-                item.innerHTML = `
-                    <input type="checkbox" class="lib-cb">
-                    <div class="lib-item-body">
+                const safeId = escapeHtml(String(p.id || ''));
+                return `<div class="lib-item">
+                    <input type="checkbox" class="lib-cb" data-id="${safeId}">
+                    <div class="lib-item-body" data-id="${safeId}">
                         <div class="lib-item-name">${nStr}</div>
                         <div class="lib-item-meta"><span>${escapeHtml(dStr)}</span> ${distStr}</div>
                         ${safeNotes}
                     </div>
-                `;
-                const cb = item.querySelector('.lib-cb');
-                if (cb) {
-                    cb.dataset.id = p.id;
-                    cb.addEventListener('change', () => updateMasterCheckbox(groupKey));
-                }
-                const body = item.querySelector('.lib-item-body');
-                if (body) body.addEventListener('click', () => loadProfile(p.id));
-                cont.appendChild(item);
-            });
-            updateMasterCheckbox(type === 'auto' ? 'auto' : 'named');
+                </div>`;
+            }).join('');
+            if (!cont._libDelegated) {
+                cont.onchange = (ev) => {
+                    if (ev && ev.target && ev.target.classList && ev.target.classList.contains('lib-cb')) {
+                        updateMasterCheckbox(groupKey);
+                    }
+                };
+                cont.onclick = (ev) => {
+                    const body = ev && ev.target && typeof ev.target.closest === 'function'
+                        ? ev.target.closest('.lib-item-body[data-id]')
+                        : null;
+                    if (body && body.dataset && body.dataset.id) loadProfile(body.dataset.id);
+                };
+                cont._libDelegated = true;
+            }
+            updateMasterCheckbox(groupKey);
         };
 
         renderType('named', nCont, 'cb-all-named');

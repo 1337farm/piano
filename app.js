@@ -239,7 +239,7 @@ export function processPassiveLearningAndAdvance() {
     }
 
     if (status === 2 && rawPitch > 10.0) {
-        // Globals.uiF32[200 + target] (WASM MEM.stretch[target]) already includes the active
+        // Globals.uiF32[sabIdx(6, 200) + target] (WASM MEM.stretch[target]) already includes the active
         // temperament offset; compute directly from ET so temperament is never double-counted.
         const etPitch = AppState.referencePitch * Math.pow(2, (target - 69) / 12);
         const stretchCents = Globals.uiF32[sabIdx(6, 200) + target] || 0;
