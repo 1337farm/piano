@@ -710,6 +710,88 @@ fn perform_fft() {
 
         // Radix-4 Stages len = 64, 256, 1024, 4096, 16384
         // Keep i-outer/j-inner for L1 cache locality; derive w2 = w1^2 to eliminate 2 table loads/butterfly.
+        #[cfg(target_feature = "simd128")]
+        {
+            use core::arch::wasm32::{f32x4, f32x4_add, f32x4_mul, f32x4_sub, v128_load, v128_store};
+            let mut len = 64usize;
+            while len <= HALF_FFT {
+                let q = len >> 2;
+                let step = FFT_SIZE / len;
+                let s2 = step + step;
+                let s3 = s2 + step;
+                let step4 = step << 2;
+                let mut i = 0usize;
+                while i < HALF_FFT {
+                    let mut j = 0usize;
+                    let mut k = 0usize;
+                    while j < q {
+                        let i0 = i + j;
+                        let i1 = i0 + q;
+                        let i2 = i1 + q;
+                        let i3 = i2 + q;
+
+                        let w1r = f32x4(
+                            *cos_tbl.add(k),
+                            *cos_tbl.add(k + step),
+                            *cos_tbl.add(k + s2),
+                            *cos_tbl.add(k + s3),
+                        );
+                        let w1i = f32x4(
+                            *sin_tbl.add(k),
+                            *sin_tbl.add(k + step),
+                            *sin_tbl.add(k + s2),
+                            *sin_tbl.add(k + s3),
+                        );
+                        let w2r = f32x4_sub(f32x4_mul(w1r, w1r), f32x4_mul(w1i, w1i));
+                        let wr_wi = f32x4_mul(w1r, w1i);
+                        let w2i = f32x4_add(wr_wi, wr_wi);
+                        let w3r = f32x4_sub(f32x4_mul(w1r, w2r), f32x4_mul(w1i, w2i));
+                        let w3i = f32x4_add(f32x4_mul(w1r, w2i), f32x4_mul(w1i, w2r));
+
+                        let t0r = v128_load(fft_re.add(i0) as *const _);
+                        let t0i = v128_load(fft_im.add(i0) as *const _);
+                        let x1r = v128_load(fft_re.add(i1) as *const _);
+                        let x1i = v128_load(fft_im.add(i1) as *const _);
+                        let x2r = v128_load(fft_re.add(i2) as *const _);
+                        let x2i = v128_load(fft_im.add(i2) as *const _);
+                        let x3r = v128_load(fft_re.add(i3) as *const _);
+                        let x3i = v128_load(fft_im.add(i3) as *const _);
+
+                        let t1r = f32x4_sub(f32x4_mul(w1r, x1r), f32x4_mul(w1i, x1i));
+                        let t1i = f32x4_add(f32x4_mul(w1r, x1i), f32x4_mul(w1i, x1r));
+                        let t2r = f32x4_sub(f32x4_mul(w2r, x2r), f32x4_mul(w2i, x2i));
+                        let t2i = f32x4_add(f32x4_mul(w2r, x2i), f32x4_mul(w2i, x2r));
+                        let t3r = f32x4_sub(f32x4_mul(w3r, x3r), f32x4_mul(w3i, x3i));
+                        let t3i = f32x4_add(f32x4_mul(w3r, x3i), f32x4_mul(w3i, x3r));
+
+                        let a0r = f32x4_add(t0r, t2r);
+                        let a0i = f32x4_add(t0i, t2i);
+                        let a1r = f32x4_sub(t0r, t2r);
+                        let a1i = f32x4_sub(t0i, t2i);
+                        let b0r = f32x4_add(t1r, t3r);
+                        let b0i = f32x4_add(t1i, t3i);
+                        let b1r = f32x4_sub(t1r, t3r);
+                        let b1i = f32x4_sub(t1i, t3i);
+
+                        v128_store(fft_re.add(i0) as *mut _, f32x4_add(a0r, b0r));
+                        v128_store(fft_im.add(i0) as *mut _, f32x4_add(a0i, b0i));
+                        v128_store(fft_re.add(i2) as *mut _, f32x4_sub(a0r, b0r));
+                        v128_store(fft_im.add(i2) as *mut _, f32x4_sub(a0i, b0i));
+                        v128_store(fft_re.add(i1) as *mut _, f32x4_add(a1r, b1i));
+                        v128_store(fft_im.add(i1) as *mut _, f32x4_sub(a1i, b1r));
+                        v128_store(fft_re.add(i3) as *mut _, f32x4_sub(a1r, b1i));
+                        v128_store(fft_im.add(i3) as *mut _, f32x4_add(a1i, b1r));
+
+                        j += 4;
+                        k += step4;
+                    }
+                    i += len;
+                }
+                len <<= 2;
+            }
+        }
+        #[cfg(not(target_feature = "simd128"))]
+        {
         let mut len = 64usize;
         while len <= HALF_FFT {
             let q = len >> 2;
@@ -757,7 +839,8 @@ fn perform_fft() {
                     let w1r = *cos_tbl.add(k);
                     let w1i = *sin_tbl.add(k);
                     let w2r = w1r * w1r - w1i * w1i;
-                    let w2i = 2.0 * w1r * w1i;
+                    let wr_wi = w1r * w1i;
+                    let w2i = wr_wi + wr_wi;
                     let w3r = w1r * w2r - w1i * w2i;
                     let w3i = w1r * w2i + w1i * w2r;
 
@@ -800,6 +883,7 @@ fn perform_fft() {
                 i += len;
             }
             len <<= 2;
+        }
         }
 
 
@@ -922,29 +1006,50 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                 }
             }
             let hi_start = lo.max(quarter + 1);
-            for mk in hi_start..=hi {
-                let k = HALF_FFT - mk;
-                let ar = *fft_re.add(k);
-                let ai = *fft_im.add(k);
-                let br = *fft_re.add(mk);
-                let bi = *fft_im.add(mk);
-                let er = 0.5 * (ar + br);
-                let ei = 0.5 * (ai - bi);
-                let or = 0.5 * (ai + bi);
-                let oi = 0.5 * (br - ar);
-                let wr = *cos_tbl.add(k);
-                let wi = *sin_tbl.add(k);
-                let tr = wr * or - wi * oi;
-                let ti = wr * oi + wi * or;
-                let xmr = er - tr;
-                let xmi = ti - ei;
-                let pwr_m = xmr * xmr + xmi * xmi;
-                let db_m = if pwr_m <= 1e-24 { -150.0 } else { (3.01029995 * log2_sym(pwr_m) + norm_db).max(-150.0) };
-                *fft_mag.add(mk) = db_m;
-                if upd_noise {
+            if upd_noise {
+                for mk in hi_start..=hi {
+                    let k = HALF_FFT - mk;
+                    let ar = *fft_re.add(k);
+                    let ai = *fft_im.add(k);
+                    let br = *fft_re.add(mk);
+                    let bi = *fft_im.add(mk);
+                    let er = ar + br;
+                    let ei = ai - bi;
+                    let or = ai + bi;
+                    let oi = br - ar;
+                    let wr = *cos_tbl.add(k);
+                    let wi = *sin_tbl.add(k);
+                    let tr = wr * or - wi * oi;
+                    let ti = wr * oi + wi * or;
+                    let xmr = er - tr;
+                    let xmi = ti - ei;
+                    let pwr_m = xmr * xmr + xmi * xmi;
+                    let db_m = if pwr_m <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_m) + unpack_norm_db).max(-150.0) };
+                    *fft_mag.add(mk) = db_m;
                     let cur_m = *noise_floor.add(mk);
                     let am = if db_m > cur_m { n_att } else { n_rel };
                     *noise_floor.add(mk) = cur_m + am * (db_m - cur_m);
+                }
+            } else {
+                for mk in hi_start..=hi {
+                    let k = HALF_FFT - mk;
+                    let ar = *fft_re.add(k);
+                    let ai = *fft_im.add(k);
+                    let br = *fft_re.add(mk);
+                    let bi = *fft_im.add(mk);
+                    let er = ar + br;
+                    let ei = ai - bi;
+                    let or = ai + bi;
+                    let oi = br - ar;
+                    let wr = *cos_tbl.add(k);
+                    let wi = *sin_tbl.add(k);
+                    let tr = wr * or - wi * oi;
+                    let ti = wr * oi + wi * or;
+                    let xmr = er - tr;
+                    let xmi = ti - ei;
+                    let pwr_m = xmr * xmr + xmi * xmi;
+                    let db_m = if pwr_m <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_m) + unpack_norm_db).max(-150.0) };
+                    *fft_mag.add(mk) = db_m;
                 }
             }
         }
