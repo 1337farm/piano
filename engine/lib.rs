@@ -572,11 +572,43 @@ fn perform_fft() {
         // z[k] = x[2k] + i * x[2k+1], cutting FFT butterfly & memory work nearly in half.
         let active_len = CFG.active_len.clamp(8192, FFT_SIZE) & !1;
         if active_len >= FFT_SIZE {
-            for k in 0..HALF_FFT {
-                let rev = *bitrev.add(k) as usize;
-                let i2 = k << 1;
-                *fft_re.add(rev) = *unroll.add(i2) * *hann.add(i2);
-                *fft_im.add(rev) = *unroll.add(i2 + 1) * *hann.add(i2 + 1);
+            // Fused windowing + real-to-complex packing + base-4 digit reversal + Radix-4 Stage len=4:
+            // Since bitrev is base-4 (4^7 = 16384), for k in 0..4096:
+            //   bitrev[k + q*4096] = bitrev[k] + q  (q = 0..3)
+            // Eliminates the entire len=4 memory pass (256 KB traffic) & cuts bitrev loads by 4x.
+            const Q4: usize = HALF_FFT >> 2;
+            const S1: usize = FFT_SIZE >> 2;
+            const S2: usize = FFT_SIZE >> 1;
+            const S3: usize = S1 + S2;
+            for k in 0..Q4 {
+                let r = *bitrev.add(k) as usize;
+                let i0 = k << 1;
+                let x0r = *unroll.add(i0) * *hann.add(i0);
+                let x0i = *unroll.add(i0 + 1) * *hann.add(i0 + 1);
+                let x1r = *unroll.add(i0 + S1) * *hann.add(i0 + S1);
+                let x1i = *unroll.add(i0 + S1 + 1) * *hann.add(i0 + S1 + 1);
+                let x2r = *unroll.add(i0 + S2) * *hann.add(i0 + S2);
+                let x2i = *unroll.add(i0 + S2 + 1) * *hann.add(i0 + S2 + 1);
+                let x3r = *unroll.add(i0 + S3) * *hann.add(i0 + S3);
+                let x3i = *unroll.add(i0 + S3 + 1) * *hann.add(i0 + S3 + 1);
+
+                let a0r = x0r + x2r;
+                let a0i = x0i + x2i;
+                let a1r = x0r - x2r;
+                let a1i = x0i - x2i;
+                let b0r = x1r + x3r;
+                let b0i = x1i + x3i;
+                let b1r = x1r - x3r;
+                let b1i = x1i - x3i;
+
+                *fft_re.add(r) = a0r + b0r;
+                *fft_im.add(r) = a0i + b0i;
+                *fft_re.add(r + 1) = a1r + b1i;
+                *fft_im.add(r + 1) = a1i - b1r;
+                *fft_re.add(r + 2) = a0r - b0r;
+                *fft_im.add(r + 2) = a0i - b0i;
+                *fft_re.add(r + 3) = a1r - b1i;
+                *fft_im.add(r + 3) = a1i + b1r;
             }
         } else {
             let pad = FFT_SIZE - active_len;
@@ -598,42 +630,35 @@ fn perform_fft() {
                 *fft_re.add(rev) = *unroll.add(i2) * w0;
                 *fft_im.add(rev) = *unroll.add(i2 + 1) * w1;
             }
-        }
-
-
-        // Radix-4 Stage len=4 fast path: all twiddles are (1, 0)
-        // Cuts total FFT memory passes in half (7 radix-4 stages vs 14 radix-2 stages for M=16384=4^7).
-        let mut i = 0usize;
-        while i < HALF_FFT {
-            let x0r = *fft_re.add(i);
-            let x0i = *fft_im.add(i);
-            let x1r = *fft_re.add(i + 1);
-            let x1i = *fft_im.add(i + 1);
-            let x2r = *fft_re.add(i + 2);
-            let x2i = *fft_im.add(i + 2);
-            let x3r = *fft_re.add(i + 3);
-            let x3i = *fft_im.add(i + 3);
-
-
-            let a0r = x0r + x2r;
-            let a0i = x0i + x2i;
-            let a1r = x0r - x2r;
-            let a1i = x0i - x2i;
-            let b0r = x1r + x3r;
-            let b0i = x1i + x3i;
-            let b1r = x1r - x3r;
-            let b1i = x1i - x3i;
-
-
-            *fft_re.add(i) = a0r + b0r;
-            *fft_im.add(i) = a0i + b0i;
-            *fft_re.add(i + 2) = a0r - b0r;
-            *fft_im.add(i + 2) = a0i - b0i;
-            *fft_re.add(i + 1) = a1r + b1i;
-            *fft_im.add(i + 1) = a1i - b1r;
-            *fft_re.add(i + 3) = a1r - b1i;
-            *fft_im.add(i + 3) = a1i + b1r;
-            i += 4;
+            // Radix-4 Stage len=4 for zero-padded short-window frames
+            let mut i = 0usize;
+            while i < HALF_FFT {
+                let x0r = *fft_re.add(i);
+                let x0i = *fft_im.add(i);
+                let x1r = *fft_re.add(i + 1);
+                let x1i = *fft_im.add(i + 1);
+                let x2r = *fft_re.add(i + 2);
+                let x2i = *fft_im.add(i + 2);
+                let x3r = *fft_re.add(i + 3);
+                let x3i = *fft_im.add(i + 3);
+                let a0r = x0r + x2r;
+                let a0i = x0i + x2i;
+                let a1r = x0r - x2r;
+                let a1i = x0i - x2i;
+                let b0r = x1r + x3r;
+                let b0i = x1i + x3i;
+                let b1r = x1r - x3r;
+                let b1i = x1i - x3i;
+                *fft_re.add(i) = a0r + b0r;
+                *fft_im.add(i) = a0i + b0i;
+                *fft_re.add(i + 2) = a0r - b0r;
+                *fft_im.add(i + 2) = a0i - b0i;
+                *fft_re.add(i + 1) = a1r + b1i;
+                *fft_im.add(i + 1) = a1i - b1r;
+                *fft_re.add(i + 3) = a1r - b1i;
+                *fft_im.add(i + 3) = a1i + b1r;
+                i += 4;
+            }
         }
 
 
