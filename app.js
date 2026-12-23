@@ -437,7 +437,14 @@ export function loadSettings() {
     AppState.isAutoAdvance = s.autoAdvance || false;
     AppState.samplingTier = s.samplingTier || 0;
     AppState.strobeGear = s.strobeGear || 1;
-    AppState.temperamentIdx = s.temperamentIdx || 0;
+    if (Array.isArray(s.customTemperament) && s.customTemperament.length === 12) {
+        const dst = Temperaments[Temperaments.length - 1].offsets;
+        for (let i = 0; i < 12; i++) {
+            const v = Number(s.customTemperament[i]);
+            dst[i] = Number.isFinite(v) ? Math.max(-50, Math.min(50, v)) : 0;
+        }
+    }
+    AppState.temperamentIdx = (s.temperamentIdx >= 0 && s.temperamentIdx < Temperaments.length) ? s.temperamentIdx : 0;
 
     if ($('guided-btn')) { $('guided-btn').classList.toggle('active-frozen', AppState.isGuidedMode); $('guided-btn').innerText = AppState.isGuidedMode ? 'GUIDED: ON' : 'GUIDED: OFF'; }
     if ($('guided-controls')) $('guided-controls').style.display = AppState.isGuidedMode ? 'flex' : 'none';
@@ -505,7 +512,8 @@ export function saveSettings() {
         autoAdvance: AppState.isAutoAdvance,
         samplingTier: AppState.samplingTier,
         strobeGear: AppState.strobeGear,
-        temperamentIdx: AppState.temperamentIdx
+        temperamentIdx: AppState.temperamentIdx,
+        customTemperament: [...Temperaments[Temperaments.length - 1].offsets]
     };
     StorageCache.set('tunerSettings', s);
     AppState.referencePitch = r;
@@ -628,6 +636,47 @@ export function togglePure12(e) {
     Globals.forceGraphRedraw = true;
 }
 
+export function toggleTempEditor(e) {
+    sp(e);
+    const ov = $('temp-overlay');
+    if (!ov) return;
+    const grid = $('temp-grid');
+    if (grid) {
+        const cur = Temperaments[Temperaments.length - 1].offsets;
+        grid.innerHTML = noteNames.map((n, i) =>
+            `<label style="display:flex;justify-content:space-between;gap:6px;font-size:12px;">${n}<input id="ctemp-${i}" type="number" step="0.1" min="-50" max="50" value="${cur[i]}" style="width:62px;"></label>`
+        ).join('');
+    }
+    ov.classList.add('open');
+}
+
+export function applyCustomTemp(e) {
+    sp(e);
+    const dst = Temperaments[Temperaments.length - 1].offsets;
+    for (let i = 0; i < 12; i++) {
+        const el = $(`ctemp-${i}`);
+        const v = el ? parseFloat(el.value) : dst[i];
+        dst[i] = Number.isFinite(v) ? Math.max(-50, Math.min(50, v)) : 0;
+    }
+    AppState.temperamentIdx = Temperaments.length - 1;
+    const b = $('temperament-btn');
+    if (b) { b.innerText = 'TEMP: CUSTOM'; b.classList.add('active-frozen'); }
+    saveSettings();
+    Globals.forceGraphRedraw = true;
+}
+
+export function resetCustomTemp(e) {
+    sp(e);
+    const dst = Temperaments[Temperaments.length - 1].offsets;
+    dst.fill(0);
+    for (let i = 0; i < 12; i++) {
+        const el = $(`ctemp-${i}`);
+        if (el) el.value = '0';
+    }
+    saveSettings();
+    Globals.forceGraphRedraw = true;
+}
+
 export function toggleFreeze(e) {
     sp(e);
     AppState.isFrozen = !AppState.isFrozen;
@@ -739,7 +788,7 @@ export const __TEST_API__ = {
     setGuidedNoteFromList,
     get syncChannel() { return syncChannel; },
     toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided, clearAll, resetDefaults,
-    toggleFps, togglePure12, toggleFreeze, bindControlListeners, toggleAdvanced, toggleMenu, closeMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
+    toggleFps, togglePure12, toggleFreeze, toggleTempEditor, applyCustomTemp, resetCustomTemp, bindControlListeners, toggleAdvanced, toggleMenu, closeMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
     toggleAutoAdvance, cycleSamplingTier, processPassiveLearningAndAdvance, syncMapToWasm, cycleStrobeGear, cycleTemperament,
     get isWorkerReady() { return Globals.isWorkerReady; }, set isWorkerReady(v) { Globals.isWorkerReady = v; },
     get uiI32() { return Globals.uiI32; }, set uiI32(v) { Globals.uiI32 = v; },
@@ -774,7 +823,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     Object.assign(window, {
         toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided,
-        clearAll, quickSave, resetDefaults, toggleFps, togglePure12, toggleFreeze, toggleAdvanced, toggleMenu,
+        clearAll, quickSave, resetDefaults, toggleFps, togglePure12, toggleFreeze, toggleTempEditor, applyCustomTemp, resetCustomTemp, toggleAdvanced, toggleMenu,
         closeMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList, toggleAutoAdvance,
         cycleSamplingTier, cycleStrobeGear, cycleTemperament, setGuidedNoteFromList
     });

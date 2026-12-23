@@ -95,6 +95,7 @@
             <button id="fps-btn" class="btn" onclick="toggleFps(event)">FPS: OFF</button>
             <button id="pure12-btn" class="btn" onclick="togglePure12(event)">PURE 12TH: OFF</button>
             <button id="freeze-btn" class="btn" onclick="toggleFreeze(event)">FREEZE: OFF</button>
+            <button class="btn" onclick="toggleTempEditor(event)">EDIT TEMP</button>
             <button class="btn" onclick="resetDefaults(event)">RESET DEFAULTS</button>
         </div>
         <label>Ref Pitch <span id="refVal">440 Hz</span><input id="refSlider" type="range" min="0" max="2" step="1" value="1"></label>
@@ -108,6 +109,17 @@
         <div class="overlay-card">
             <div class="overlay-head"><h3>88-Key Map</h3><button class="btn" onclick="closeOverlay('list-overlay')">✕</button></div>
             <div id="checklist-grid" class="checklist-grid"></div>
+        </div>
+    </div>
+
+    <div id="temp-overlay" class="overlay">
+        <div class="overlay-card">
+            <div class="overlay-head"><h3>Custom Temperament (cents)</h3><button class="btn" onclick="closeOverlay('temp-overlay')">✕</button></div>
+            <div id="temp-grid" class="checklist-grid"></div>
+            <div class="menu-row">
+                <button class="btn" onclick="applyCustomTemp(event)">APPLY CUSTOM</button>
+                <button class="btn" onclick="resetCustomTemp(event)">ZERO ALL</button>
+            </div>
         </div>
     </div>
 

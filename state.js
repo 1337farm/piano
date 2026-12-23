@@ -12,7 +12,8 @@ export const Temperaments = [
     { name: 'KIRNB III', offsets: [0, -9.8, -3.4, -5.9, -13.7, -2.0, -9.8, -3.4, -7.8, -6.8, -3.9, -11.7] },
     { name: 'VALLOTTI', offsets: [0, -5.9, -3.9, -2.0, -7.8, +2.0, -7.8, -2.0, -3.9, -5.9, 0, -9.8] },
     { name: 'YOUNG II', offsets: [0, -6.0, -2.0, -4.0, -6.0, +2.0, -8.0, 0, -4.0, -4.0, 0, -8.0] },
-    { name: 'MEANTONE 1/4', offsets: [0, -24.0, -6.8, +10.3, -13.7, +3.4, -20.5, -3.4, -27.4, -10.3, +6.8, -17.1] }
+    { name: 'MEANTONE 1/4', offsets: [0, -24.0, -6.8, +10.3, -13.7, +3.4, -20.5, -3.4, -27.4, -10.3, +6.8, -17.1] },
+    { name: 'CUSTOM', offsets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
 ];
 
 export const AppState = {
@@ -128,7 +129,8 @@ export const SettingsManager = {
         autoAdvance: false,
         samplingTier: 0,
         strobeGear: 1,
-        temperamentIdx: 0
+        temperamentIdx: 0,
+        customTemperament: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     },
     load(saved) {
         if (!saved || typeof saved !== 'object') return { ...SettingsManager.defaults };
