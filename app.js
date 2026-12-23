@@ -124,6 +124,18 @@ export function cycleTemperament(e) {
     Globals.forceGraphRedraw = true;
 }
 
+// Cached DOM refs & pre-allocated scratch buffers for zero-GC doorbell updates
+const _xrayDbs = new Float32Array(12);
+const _xrayLastScale = new Float32Array(12);
+const _xrayLastColor = new Array(12).fill('');
+let _telEl = null;
+let _lastTelText = '';
+let _lastTelDisplay = '';
+let _lastTelColor = '';
+let _xrayContEl = null;
+let _xrayStatusEl = null;
+let _lastXrayStatus = '';
+
 export function processPassiveLearningAndAdvance() {
     if (!Globals.uiF32 || !Globals.uiI32) return;
 
@@ -134,64 +146,77 @@ export function processPassiveLearningAndAdvance() {
     const startupFrames = Globals.uiI32[6] || 0;
     const status = Globals.uiI32[7] || 0;
 
-    const tel = $('telemetry-overlay');
-    if (tel) {
+    if (!_telEl && typeof document !== 'undefined') _telEl = $('telemetry-overlay');
+    if (_telEl) {
         if (Globals.activeSource && startupFrames > 0 && startupFrames < 60) {
             const calibPct = Math.floor((startupFrames / 60) * 100);
-            tel.innerText = `[CALIBRATING ROOM NOISE: ${calibPct}%]`;
-            tel.style.display = 'block';
-            tel.style.color = '#ffcc00';
+            const txt = `[CALIBRATING ROOM NOISE: ${calibPct}%]`;
+            if (txt !== _lastTelText) { _telEl.innerText = txt; _lastTelText = txt; }
+            if (_lastTelDisplay !== 'block') { _telEl.style.display = 'block'; _lastTelDisplay = 'block'; }
+            if (_lastTelColor !== '#ffcc00') { _telEl.style.color = '#ffcc00'; _lastTelColor = '#ffcc00'; }
         } else if (Globals.activeSource) {
             const confPct = Math.min(100, Math.max(0, confidence * 10)).toFixed(0);
             const unisonWidth = Number.isFinite(Globals.uiF32[11]) ? Globals.uiF32[11] : 0;
             const uniTag = unisonWidth >= 1.5 ? ` | UNI: ${unisonWidth.toFixed(1)}c!` : ` | UNI: ${unisonWidth.toFixed(1)}c`;
-            tel.innerText = `[TELEMETRY] PITCH: ${rawPitch.toFixed(1)}Hz | SNR: ${snr.toFixed(1)}dB | FIT: ${confPct}%${uniTag} | GEAR: ${AppState.strobeGear}x`;
-            tel.style.display = 'block';
-            tel.style.color = status > 0 ? 'var(--calibrated-notes, #00ff00)' : '#ffcc00';
-        } else {
-            tel.style.display = 'none';
+            const txt = `[TELEMETRY] PITCH: ${rawPitch.toFixed(1)}Hz | SNR: ${snr.toFixed(1)}dB | FIT: ${confPct}%${uniTag} | GEAR: ${AppState.strobeGear}x`;
+            const col = status > 0 ? 'var(--calibrated-notes, #00ff00)' : '#ffcc00';
+            if (txt !== _lastTelText) { _telEl.innerText = txt; _lastTelText = txt; }
+            if (_lastTelDisplay !== 'block') { _telEl.style.display = 'block'; _lastTelDisplay = 'block'; }
+            if (_lastTelColor !== col) { _telEl.style.color = col; _lastTelColor = col; }
+        } else if (_lastTelDisplay !== 'none') {
+            _telEl.style.display = 'none';
+            _lastTelDisplay = 'none';
         }
     }
 
-    const xrayCont = $('xray-container');
-    const xrayStatus = $('xray-status');
-    if (xrayCont && AppState.isAdvancedOpen) {
-        let maxDb = -150;
-        let maxSnr = 0;
-        const dbs = new Array(12);
-        const snrs = new Array(12);
-        for (let i = 0; i < 12; i++) {
-            const hDb = Globals.uiF32[65550 + i * 4 + 1];
-            const hSnr = Globals.uiF32[65550 + i * 4 + 2] || 0;
-            dbs[i] = Number.isFinite(hDb) ? hDb : -150;
-            snrs[i] = hSnr;
-            if (dbs[i] > maxDb) maxDb = dbs[i];
-            if (hSnr > maxSnr) maxSnr = hSnr;
-        }
-        const activeSignal = status > 0 && maxDb > -110;
-        for (let i = 0; i < 12; i++) {
-            const bar = xrayCont.children[i];
-            if (!bar) continue;
-            if (!activeSignal || dbs[i] <= -120) {
-                bar.style.height = '4%';
-                bar.style.background = '#333';
-            } else {
-                const relDb = dbs[i] - maxDb; // 0 dB for strongest partial, negative for weaker
-                const pct = Math.min(100, Math.max(4, ((relDb + 48) / 48) * 100));
-                bar.style.height = `${pct.toFixed(1)}%`;
-                bar.style.background = relDb > -18 ? 'var(--spec-live)' : (relDb > -34 ? 'var(--frozen)' : '#475569');
+    if (AppState.isAdvancedOpen) {
+        if (!_xrayContEl && typeof document !== 'undefined') _xrayContEl = $('xray-container');
+        if (!_xrayStatusEl && typeof document !== 'undefined') _xrayStatusEl = $('xray-status');
+        if (_xrayContEl) {
+            let maxDb = -150;
+            let maxSnr = 0;
+            for (let i = 0; i < 12; i++) {
+                const hDb = Globals.uiF32[800 + i * 4 + 1];
+                const hSnr = Globals.uiF32[800 + i * 4 + 2] || 0;
+                const d = Number.isFinite(hDb) ? hDb : -150;
+                _xrayDbs[i] = d;
+                if (d > maxDb) maxDb = d;
+                if (hSnr > maxSnr) maxSnr = hSnr;
             }
-        }
-        if (xrayStatus) {
-            if (status === 1) {
-                if (bVal === 0.0 && rawPitch > 10) xrayStatus.innerText = 'PURE TONE (B=0) - STRETCH BYPASSED';
-                else if (confidence < 3) xrayStatus.innerText = 'LOW CONFIDENCE - WAITING TO SETTLE...';
-                else if (maxSnr < 5.0) xrayStatus.innerText = 'REJECTED: LOW HARMONIC DENSITY';
-                else xrayStatus.innerText = 'CALCULATING INHARMONICITY...';
-            } else if (status === 2) {
-                xrayStatus.innerText = bVal === 0.0 ? 'REFERENCE FREQUENCY LOCKED (B=0)' : `STRING VERIFIED: B = ${bVal.toFixed(6)}`;
-            } else {
-                xrayStatus.innerText = 'AWAITING SIGNAL...';
+            const activeSignal = status > 0 && maxDb > -110;
+            const children = _xrayContEl.children;
+            for (let i = 0; i < 12; i++) {
+                const bar = children[i];
+                if (!bar) continue;
+                let scale = 0.04;
+                let color = '#333';
+                if (activeSignal && _xrayDbs[i] > -120) {
+                    const relDb = _xrayDbs[i] - maxDb;
+                    scale = Math.min(1, Math.max(0.04, (relDb + 48) / 48));
+                    color = relDb > -18 ? 'var(--spec-live)' : (relDb > -34 ? 'var(--frozen)' : '#475569');
+                }
+                if (Math.abs(scale - _xrayLastScale[i]) > 0.005) {
+                    bar.style.transform = `scaleY(${scale.toFixed(3)})`;
+                    _xrayLastScale[i] = scale;
+                }
+                if (color !== _xrayLastColor[i]) {
+                    bar.style.background = color;
+                    _xrayLastColor[i] = color;
+                }
+            }
+            if (_xrayStatusEl) {
+                let sTxt;
+                if (status === 1) {
+                    if (bVal === 0.0 && rawPitch > 10) sTxt = 'PURE TONE (B=0) - STRETCH BYPASSED';
+                    else if (confidence < 3) sTxt = 'LOW CONFIDENCE - WAITING TO SETTLE...';
+                    else if (maxSnr < 5.0) sTxt = 'REJECTED: LOW HARMONIC DENSITY';
+                    else sTxt = 'CALCULATING INHARMONICITY...';
+                } else if (status === 2) {
+                    sTxt = bVal === 0.0 ? 'REFERENCE FREQUENCY LOCKED (B=0)' : `STRING VERIFIED: B = ${bVal.toFixed(6)}`;
+                } else {
+                    sTxt = 'AWAITING SIGNAL...';
+                }
+                if (sTxt !== _lastXrayStatus) { _xrayStatusEl.innerText = sTxt; _lastXrayStatus = sTxt; }
             }
         }
     }

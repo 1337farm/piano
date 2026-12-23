@@ -144,7 +144,7 @@ body {
 }
 .xray-header { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--text-muted); }
 .xray-bars { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; height: 84px; align-items: end; }
-.xray-bars > div { background: #333; height: 4%; min-height: 3px; border-radius: 2px 2px 0 0; transition: height 0.08s linear, background-color 0.12s ease; }
+.xray-bars > div { background: #333; height: 100%; min-height: 3px; border-radius: 2px 2px 0 0; transform-origin: bottom; transform: scaleY(0.04); transition: transform 0.08s linear, background-color 0.12s ease; will-change: transform; }
 .xray-labels { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; font-size: 9px; color: var(--text-muted); text-align: center; }
 
 .dropdown-content {

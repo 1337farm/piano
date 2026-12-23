@@ -175,7 +175,7 @@ async function dspLoop() {
                 else uiF32[i] = memF32[statsIdx + i];
             }
 
-            uiF32.set(memF32.subarray(harmIdx, harmIdx + 48), 65550);
+            uiF32.set(memF32.subarray(harmIdx, harmIdx + 48), 800);
 
             frameCounter++;
             if ((frameCounter & 15) === 0) runHealthCheck();

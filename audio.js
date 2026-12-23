@@ -71,8 +71,8 @@ export function spawnWorker(sampleRate = 44100) {
         if (typeof SharedArrayBuffer === 'undefined') {
             return reject(new Error('SharedArrayBuffer unavailable. Enable COOP/COEP headers.'));
         }
-        // 300 KB UI SAB covers control registers (0..1000) + harmonic X-ray buffer (65550+)
-        Globals.uiSab = new SharedArrayBuffer(300 * 1024);
+        // 4 KB UI SAB covers control registers (0..752) + harmonic X-ray buffer (800..847)
+        Globals.uiSab = new SharedArrayBuffer(4 * 1024);
         Globals.uiI32 = new Int32Array(Globals.uiSab);
         Globals.uiF32 = new Float32Array(Globals.uiSab);
         Globals.ringSab = new SharedArrayBuffer(64 + 65536 * 4);
