@@ -235,7 +235,7 @@ extern "C" fn __rattle_f32_sqrt(x: f32) -> f32 {
 
 #[inline(always)]
 fn sqrt_f32(x: f32) -> f32 {
-    if x <= 0.0 { 0.0 } else { __rattle_f32_sqrt(x) }
+    __rattle_f32_sqrt(x)
 }
 
 
@@ -1682,6 +1682,20 @@ fn find_peak_bin(lo: usize, hi: usize) -> (usize, f32) {
     }
 }
 
+#[inline(never)]
+fn wls_fit(sw: f32, sx: f32, sy: f32, sxx: f32, sxy: f32) -> (bool, f32, f32) {
+    let denom = sw * sxx - sx * sx;
+    if denom.abs() <= 1e-6 { return (false, 0.0, 0.0); }
+    let slope = (sw * sxy - sx * sy) / denom;
+    let intercept = (sy - slope * sx) / sw;
+    (true, slope, intercept)
+}
+
+#[inline(never)]
+fn midi_to_et(midi: i32) -> f32 {
+    unsafe { CFG.ref_pitch * exp2_f32(((midi as f32) - 69.0) / 12.0) }
+}
+
 #[no_mangle]
 pub extern "C" fn process_audio(ring_head: i32) -> i32 {
     unsafe {
@@ -2192,10 +2206,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let mut locked_pitch = if f_sum_w > 0.0 && valid_harmonics >= 2 { f_sum_val / f_sum_w } else { f0_refined };
         let mut b_val = 0.0f32;
         if valid_harmonics >= 2 {
-            let denom = sw * sxx - sx * sx;
-            if denom.abs() > 1e-6 {
-                let mut slope = (sw * sxy - sx * sy) / denom;
-                let mut intercept = (sy - slope * sx) / sw;
+            let (ok, mut slope, mut intercept) = wls_fit(sw, sx, sy, sxx, sxy);
+            if ok {
 
 
                 // 1-pass IRLS outlier rejection: drop partials > 2.2% off the fitted inharmonicity line
@@ -2221,14 +2233,10 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
                         }
                     }
                     if rin >= 3 && rin < valid_harmonics {
-                        let rden = rsw * rsxx - rsx * rsx;
-                        if rden.abs() > 1e-6 {
-                            let rslope = (rsw * rsxy - rsx * rsy) / rden;
-                            let rint = (rsy - rslope * rsx) / rsw;
-                            if rint > 500.0 {
-                                slope = rslope;
-                                intercept = rint;
-                            }
+                        let (rok, rslope, rint) = wls_fit(rsw, rsx, rsy, rsxx, rsxy);
+                        if rok && rint > 500.0 {
+                            slope = rslope;
+                            intercept = rint;
                         }
                     }
                 }
@@ -2258,14 +2266,14 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         let midi_f = 69.0 + 12.0 * log2_sym(locked_pitch / CFG.ref_pitch);
         let mut midi = ((midi_f + 0.5) as i32).clamp(21, 108);
         if CFG.locked_midi >= 21 && CFG.locked_midi <= 108 {
-            let lock_et = CFG.ref_pitch * exp2_f32(((CFG.locked_midi as f32) - 69.0) / 12.0);
+            let lock_et = midi_to_et(CFG.locked_midi);
             let lock_target = lock_et * exp2_f32(MEM.stretch[CFG.locked_midi as usize] / 1200.0);
             let lock_cents = 1200.0 * log2_sym(locked_pitch / lock_target);
             if lock_cents.abs() <= CFG.locked_range_cents {
                 midi = CFG.locked_midi;
             }
         }
-        let et_hz = CFG.ref_pitch * exp2_f32(((midi as f32) - 69.0) / 12.0);
+        let et_hz = midi_to_et(midi);
         let target_hz = et_hz * exp2_f32((MEM.stretch[midi as usize] + CFG.float_cents) / 1200.0);
         let cents = 1200.0 * log2_sym(locked_pitch / target_hz);
 
