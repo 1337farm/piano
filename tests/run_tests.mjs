@@ -907,6 +907,8 @@ await test('worker.js SIMD128 auto-detection probe & engine.simd.wasm parity', a
   assert.ok(workerSrc.includes('WebAssembly.validate(SIMD_PROBE)'), 'worker.js must probe SIMD128 via WebAssembly.validate');
   assert.ok(workerSrc.includes('./engine.simd.wasm'), 'worker.js must attempt ./engine.simd.wasm when supported');
   assert.ok(workerSrc.includes('wasmVariant'), 'worker.js READY message must report wasmVariant');
+  const audioSrc = await fs.readFile(path.join(ROOT, 'audio.js'), 'utf8');
+  assert.ok(audioSrc.includes("Globals.wasmVariant") && audioSrc.includes("' SIMD'"), 'audio.js must surface SIMD128 variant in #wasm-build badge');
 
   const simdProbe = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,

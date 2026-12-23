@@ -73,8 +73,9 @@ export function spawnWorker(sampleRate = 44100) {
             if (e.data.type === 'READY') {
                 Globals.isWorkerReady = true;
                 Globals.workerWatchdogTime = performance.now();
+                Globals.wasmVariant = e.data.wasmVariant || 'scalar';
                 const build = $('wasm-build');
-                if (build) build.innerText = `WASM v${e.data.buildVersion}`;
+                if (build) build.innerText = `WASM v${e.data.buildVersion}${Globals.wasmVariant === 'simd' ? ' SIMD' : ''}`;
                 syncSettingsToWasm();
                 syncStretchToWasm();
                 syncMapToWasm();
