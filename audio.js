@@ -200,6 +200,7 @@ async function bootAudioPipeline(onDataVersion) {
 export function stopAudio() {
     Globals.isLooping = false;
     lastTickMs = 0;
+    frameGov.reset();
     if (Globals.loopFrameId) {
         clearTimeout(Globals.loopFrameId);
         Globals.loopFrameId = null;
@@ -245,7 +246,8 @@ export function tickMain(now = performance.now()) {
         lastTickMs = now;
         const dtScale = dtMs / 16.6667;
         needsAnim = updateMaestroUI(dtScale, prefersReducedMotion) === true;
-        if (Globals.forceGraphRedraw) drawGraph();
+        var didRedrawGraph = !!Globals.forceGraphRedraw;
+        if (didRedrawGraph) drawGraph();
 
         if (AppState.isFpsEnabled) {
             needsAnim = true;
@@ -273,7 +275,7 @@ export function tickMain(now = performance.now()) {
     // Zero-rAF event-driven adaptive cadence (60/90/120 Hz): sleep completely when idle.
     if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw)) {
         const elapsed = performance.now() - now;
-        const isTransient = !!Globals.forceGraphRedraw;
+        const isTransient = typeof didRedrawGraph !== 'undefined' && didRedrawGraph;
         frameGov.record(elapsed, dtMs, now, isTransient);
         Globals.loopFrameId = setTimeout(tickMain, frameGov.nextDelayMs(elapsed));
     } else {

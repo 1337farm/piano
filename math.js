@@ -338,6 +338,14 @@ export function createFrameGovernor({ initialHz = 90, reducedMotion = false } = 
             const clamped = d > 2 ? (d + 0.5) | 0 : 2;
             lastDelay = clamped;
             return clamped;
+        },
+        reset() {
+            lastChangeMs = -Infinity;
+            lastDelay = budget;
+            emaWork = 0;
+            emaOvershoot = 0;
+            slowCount = 0;
+            promoteStreak = 0;
         }
     };
 }

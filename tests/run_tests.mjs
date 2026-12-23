@@ -1222,6 +1222,16 @@ await test('FrameGovernor adapts 60/90/120 Hz and clampStrobeStep prevents wagon
 
   const rmGov = createFrameGovernor({ initialHz: 120, reducedMotion: true });
   assert.equal(rmGov.targetHz, 60, 'reducedMotion must cap at 60 Hz');
+
+  // reset() clears EWMA & overshoot so post-restart ticks start clean
+  ovGov.reset();
+  assert.equal(ovGov.emaWorkMs, 0, 'reset() must zero emaWorkMs');
+  assert.equal(ovGov.emaOvershootMs, 0, 'reset() must zero emaOvershootMs');
+
+  // audio.js must capture forceGraphRedraw BEFORE drawGraph() clears it
+  const audioSrc = await fs.readFile(path.join(ROOT, 'audio.js'), 'utf8');
+  assert.ok(audioSrc.includes('var didRedrawGraph = !!Globals.forceGraphRedraw;') && audioSrc.includes('if (didRedrawGraph) drawGraph();'), 'audio.js must capture transient graph-redraw flag before drawGraph()');
+  assert.ok(audioSrc.includes('frameGov.reset();'), 'audio.js stopAudio() must reset FrameGovernor state');
 });
 
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);

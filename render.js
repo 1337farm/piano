@@ -130,7 +130,9 @@ function drawStrobe(status, cents, pllRe, pllIm, unisonWidth = 0, dtScale = 1.0,
     if (status > 0) {
         const arcStep = (Math.PI * 2) / segments;
         const dPhase = UiPhysics.clampStrobeStep(cents, AppState.strobeGear || 1, dtScale, reducedMotion);
-        Globals.strobePhase = (Globals.strobePhase + dPhase) % (Math.PI * 2);
+        const twoPi = Math.PI * 2;
+        const nextPhase = ((Number.isFinite(Globals.strobePhase) ? Globals.strobePhase : 0) + dPhase) % twoPi;
+        Globals.strobePhase = nextPhase < 0 ? nextPhase + twoPi : nextPhase;
         const angleBase = Globals.strobePhase + phase * 0.25;
         const atClamp = Math.abs(dPhase) >= arcStep * (reducedMotion ? 0.119 : 0.249);
         strobeCtx.globalAlpha = reducedMotion ? 0.45 : (atClamp ? 0.65 : 1.0);
