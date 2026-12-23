@@ -583,6 +583,11 @@ export function bindControlListeners() {
         if (ov) ov.innerText = `${v.toFixed(1)} c`;
         AppState.maxOverpullLimit = v;
     });
+    bindSlider('floatSlider', (v) => {
+        const fv = $('floatVal');
+        if (fv) fv.innerText = `${v > 0 ? '+' : ''}${v.toFixed(1)} c`;
+        AppState.floatCents = v;
+    });
 }
 
 export function closeOverlay(id) {
@@ -621,6 +626,17 @@ export function togglePure12(e) {
     }
     saveSettings();
     Globals.forceGraphRedraw = true;
+}
+
+export function toggleFreeze(e) {
+    sp(e);
+    AppState.isFrozen = !AppState.isFrozen;
+    const b = $('freeze-btn');
+    if (b) {
+        b.innerText = AppState.isFrozen ? 'FREEZE: ON' : 'FREEZE: OFF';
+        b.classList.toggle('active-frozen', AppState.isFrozen);
+    }
+    syncSettingsToWasm();
 }
 
 export function toggleAdvanced(e) {
@@ -723,7 +739,7 @@ export const __TEST_API__ = {
     setGuidedNoteFromList,
     get syncChannel() { return syncChannel; },
     toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided, clearAll, resetDefaults,
-    toggleFps, togglePure12, bindControlListeners, toggleAdvanced, toggleMenu, closeMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
+    toggleFps, togglePure12, toggleFreeze, bindControlListeners, toggleAdvanced, toggleMenu, closeMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList,
     toggleAutoAdvance, cycleSamplingTier, processPassiveLearningAndAdvance, syncMapToWasm, cycleStrobeGear, cycleTemperament,
     get isWorkerReady() { return Globals.isWorkerReady; }, set isWorkerReady(v) { Globals.isWorkerReady = v; },
     get uiI32() { return Globals.uiI32; }, set uiI32(v) { Globals.uiI32 = v; },
@@ -758,7 +774,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     Object.assign(window, {
         toggleTheme, cycleColorTheme, setPitchRaise, toggleGuided, shiftGuided,
-        clearAll, quickSave, resetDefaults, toggleFps, togglePure12, toggleAdvanced, toggleMenu,
+        clearAll, quickSave, resetDefaults, toggleFps, togglePure12, toggleFreeze, toggleAdvanced, toggleMenu,
         closeMenu, closeOverlay, closeAllOverlays, toggleInhGraph, toggleList, toggleAutoAdvance,
         cycleSamplingTier, cycleStrobeGear, cycleTemperament, setGuidedNoteFromList
     });

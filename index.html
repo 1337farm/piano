@@ -94,12 +94,14 @@
             <button id="color-btn" class="btn" onclick="cycleColorTheme(event)">COLOR: PURP</button>
             <button id="fps-btn" class="btn" onclick="toggleFps(event)">FPS: OFF</button>
             <button id="pure12-btn" class="btn" onclick="togglePure12(event)">PURE 12TH: OFF</button>
+            <button id="freeze-btn" class="btn" onclick="toggleFreeze(event)">FREEZE: OFF</button>
             <button class="btn" onclick="resetDefaults(event)">RESET DEFAULTS</button>
         </div>
         <label>Ref Pitch <span id="refVal">440 Hz</span><input id="refSlider" type="range" min="0" max="2" step="1" value="1"></label>
         <label>Input Gain <span id="gainVal">1.000x</span><input id="gainSlider" type="range" min="0.1" max="5" step="0.05" value="1.0"></label>
         <label>Stretch Mult <span id="stretchMultVal">1.00x</span><input id="stretchMultSlider" type="range" min="0.5" max="1.5" step="0.01" value="1.0"></label>
         <label>Max Overpull <span id="opLimitVal">25.0 c</span><input id="opLimitSlider" type="range" min="5" max="50" step="0.5" value="25.0"></label>
+        <label>Float Pitch <span id="floatVal">0.0 c</span><input id="floatSlider" type="range" min="-50" max="50" step="0.5" value="0"></label>
     </aside>
 
     <div id="list-overlay" class="overlay">

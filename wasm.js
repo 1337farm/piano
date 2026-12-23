@@ -11,7 +11,7 @@ import { $ } from './utils.js';
 
 export const CANARY_MAGIC = 0xDEADBEEF;
 
-export const UI_SAB_BYTES = 1416; // Exact packed RSAB v1 descriptor size (19 slots, 0B padding)
+export const UI_SAB_BYTES = 1424; // Exact packed RSAB v1 descriptor size (21 slots, 0B padding)
 export const sabIdx = (id, fallback) => (Globals.sabSlots && Globals.sabSlots[id] !== undefined) ? Globals.sabSlots[id] : fallback;
 
 export function syncTensionToWasm() {
@@ -91,6 +91,8 @@ export function syncSettingsToWasm() {
     _uiF32[sabIdx(11, 441)] = Number.isFinite(AppState.stretchMultiplier) ? AppState.stretchMultiplier : 1.0;
     _uiI32[sabIdx(12, 442)] = (AppState.isGuidedMode && AppState.guidedTarget >= 21 && AppState.guidedTarget <= 108) ? AppState.guidedTarget : 0;
     _uiF32[sabIdx(13, 443)] = AppState.pitchRaiseState > 0 ? 200.0 : 85.0;
+    _uiI32[sabIdx(20, 444)] = AppState.isFrozen ? 1 : 0;
+    _uiF32[sabIdx(21, 445)] = Number.isFinite(AppState.floatCents) ? AppState.floatCents : 0.0;
 
     _uiF32.set(Temperaments[AppState.temperamentIdx].offsets, sabIdx(5, 110));
 

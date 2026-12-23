@@ -34,6 +34,8 @@ const SLOT = {
     HEALTH_OUT: 17,
     HEALTH_CANARY: 18,
     HARMONICS: 19,
+    FREEZE: 20,
+    FLOAT_CENTS: 21,
 };
 
 const SIMD_PROBE = new Uint8Array([
@@ -174,6 +176,8 @@ function syncCommandsFromUi() {
         if (typeof wasm.set_locked_midi === 'function') {
             wasm.set_locked_midi(uiI32[sab[SLOT.LOCKED_MIDI]] || 0, slotOr(SLOT.LOCK_WINDOW_C, 85.0));
         }
+        if (typeof wasm.set_freeze === 'function') wasm.set_freeze(uiI32[sab[SLOT.FREEZE]] || 0);
+        if (typeof wasm.set_float_offset === 'function') wasm.set_float_offset(slotOr(SLOT.FLOAT_CENTS, 0.0));
         const tBase = sab[SLOT.TEMPERAMENT];
         const tempIdx = wasm.get_ptr_temperament() >>> 2;
         for (let i = 0; i < 12; i++) {

@@ -27,6 +27,8 @@ export const AppState = {
     temperamentIdx: 0,
     pitchRaiseState: 0, // 0 = OFF, 1 = PRE-SWEEP, 2 = OVER-PULL
     isPure12th: false,
+    isFrozen: false,
+    floatCents: 0.0,
     stretchMultiplier: 1.0,
     displayConfidenceLimit: 3,
     maxOverpullLimit: 25.0,

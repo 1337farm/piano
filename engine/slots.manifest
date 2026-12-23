@@ -23,3 +23,5 @@
 17  health_out        f32  1
 18  health_canary     i32  1    atomic
 19  harmonics         f32  48
+20  freeze_enabled    i32  1
+21  float_cents       f32  1
