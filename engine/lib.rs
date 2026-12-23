@@ -175,18 +175,19 @@ fn log2_pos_ge1(x: f32) -> f32 {
 }
 
 
-// Direct IEEE-754 log2 for positive normal f32: zero reciprocal division and zero branch.
+
+// Direct IEEE-754 power-to-dB for positive normal f32:
+// Folds `3.01029995 * (2.0 * 1.44269504)` = `8.6858896` (20 / ln 10), saving 2 FP multiplies per bin.
 #[inline(always)]
-fn log2_f32_pos(x: f32) -> f32 {
+fn power_to_db_pos(x: f32, norm_db: f32) -> f32 {
     let bits = x.to_bits();
     let exp = ((bits >> 23) & 0xFF) as i32 - 127;
     let m = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000);
     let y = (m - 1.0) / (m + 1.0);
     let y2 = y * y;
-    let ln_m = 2.0 * y * (1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * 0.14285715)));
-    (exp as f32) + ln_m * 1.44269504
+    let poly = 1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * 0.14285715));
+    (exp as f32) * 3.01029995 + (8.6858896 * y) * poly + norm_db
 }
-
 
 // Symmetric Logarithmic Identity: log2(A/B) = -log2(B/A) for x < 1.0
 fn log2_sym(x: f32) -> f32 {
@@ -1144,7 +1145,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let xkr = er + tr;
                     let xki = ei + ti;
                     let pwr_k = xkr * xkr + xki * xki;
-                    let db_k = if pwr_k <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_k) + unpack_norm_db).max(-150.0) };
+                    let db_k = if pwr_k <= 4e-24 { -150.0 } else { (power_to_db_pos(pwr_k, unpack_norm_db)).max(-150.0) };
                     *fft_mag.add(k) = db_k;
                     let cur_k = *noise_floor.add(k);
                     let ak = if db_k > cur_k { n_att } else { n_rel };
@@ -1168,7 +1169,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let xkr = er + tr;
                     let xki = ei + ti;
                     let pwr_k = xkr * xkr + xki * xki;
-                    let db_k = if pwr_k <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_k) + unpack_norm_db).max(-150.0) };
+                    let db_k = if pwr_k <= 4e-24 { -150.0 } else { (power_to_db_pos(pwr_k, unpack_norm_db)).max(-150.0) };
                     *fft_mag.add(k) = db_k;
                 }
             }
@@ -1205,7 +1206,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let xmr = er - tr;
                     let xmi = ti - ei;
                     let pwr_m = xmr * xmr + xmi * xmi;
-                    let db_m = if pwr_m <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_m) + unpack_norm_db).max(-150.0) };
+                    let db_m = if pwr_m <= 4e-24 { -150.0 } else { (power_to_db_pos(pwr_m, unpack_norm_db)).max(-150.0) };
                     *fft_mag.add(mk) = db_m;
                     let cur_m = *noise_floor.add(mk);
                     let am = if db_m > cur_m { n_att } else { n_rel };
@@ -1229,7 +1230,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let xmr = er - tr;
                     let xmi = ti - ei;
                     let pwr_m = xmr * xmr + xmi * xmi;
-                    let db_m = if pwr_m <= 4e-24 { -150.0 } else { (3.01029995 * log2_f32_pos(pwr_m) + unpack_norm_db).max(-150.0) };
+                    let db_m = if pwr_m <= 4e-24 { -150.0 } else { (power_to_db_pos(pwr_m, unpack_norm_db)).max(-150.0) };
                     *fft_mag.add(mk) = db_m;
                 }
             }
