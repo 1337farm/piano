@@ -243,7 +243,7 @@ let cachedChecklistContainer = null;
 let cachedChecklistButtons = null;
 
 function ensureChecklistPool(list) {
-    if (cachedChecklistContainer === list && cachedChecklistButtons) return cachedChecklistButtons;
+    if (cachedChecklistContainer === list && cachedChecklistButtons && cachedChecklistButtons.length === 88 && cachedChecklistButtons[0].isConnected !== false) return cachedChecklistButtons;
     const html = [];
     for (let m = 21; m <= 108; m++) {
         html.push(`<button type="button" class="key-chip" data-midi="${m}">${midiToName(m)}</button>`);
@@ -280,5 +280,9 @@ export function updateChecklistUI() {
         const isTarget = AppState.isGuidedMode && AppState.guidedTarget === m;
         const cls = `key-chip ${mapped ? 'mapped' : ''} ${isTarget ? 'active-target' : ''}`;
         if (buttons[i].className !== cls) buttons[i].className = cls;
+        const pressed = isTarget ? 'true' : 'false';
+        if (typeof buttons[i].setAttribute === 'function' && buttons[i].getAttribute('aria-pressed') !== pressed) {
+            buttons[i].setAttribute('aria-pressed', pressed);
+        }
     }
 }

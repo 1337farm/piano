@@ -262,6 +262,8 @@ export function tickMain(now = performance.now()) {
 
     // Zero-rAF event-driven cadence: sleep completely when idle; step at ~60 Hz only during active decay/redraw.
     if (Globals.isLooping && (needsAnim || Globals.forceGraphRedraw)) {
-        Globals.loopFrameId = setTimeout(tickMain, 16);
+        const elapsed = performance.now() - now;
+        const delay = Math.max(4, Math.round(16.67 - (elapsed > 0 ? elapsed : 0)));
+        Globals.loopFrameId = setTimeout(tickMain, delay);
     }
 }
