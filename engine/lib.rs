@@ -176,17 +176,24 @@ fn log2_pos_ge1(x: f32) -> f32 {
 
 
 
-// Direct IEEE-754 power-to-dB for positive normal f32:
-// Folds `3.01029995 * (2.0 * 1.44269504)` = `8.6858896` (20 / ln 10), saving 2 FP multiplies per bin.
+// Division-free IEEE-754 power-to-dB for positive normal f32:
+// Degree-5 Chebyshev minimax for `10 * log10(m)` on `m in [1, 2)` centered at `u = m - 1.5`
+// (max_err = 0.000050 dB, zero f32.div, zero branch; c0 = 1.7608773 folded into `norm_db_c0`).
+const LOG10_C0: f32 = 1.7608773;
+const LOG10_C1: f32 = 2.8953168;
+const LOG10_C2: f32 = -0.9625666;
+const LOG10_C3: f32 = 0.4274791;
+const LOG10_C4: f32 = -0.2407524;
+const LOG10_C5: f32 = 0.1294578;
+
 #[inline(always)]
-fn power_to_db_pos(x: f32, norm_db: f32) -> f32 {
+fn power_to_db_pos(x: f32, norm_db_c0: f32) -> f32 {
     let bits = x.to_bits();
     let exp = ((bits >> 23) & 0xFF) as i32 - 127;
     let m = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000);
-    let y = (m - 1.0) / (m + 1.0);
-    let y2 = y * y;
-    let poly = 1.0 + y2 * (0.33333334 + y2 * (0.2 + y2 * 0.14285715));
-    (exp as f32) * 3.01029995 + (8.6858896 * y) * poly + norm_db
+    let u = m - 1.5;
+    let poly = u * (LOG10_C1 + u * (LOG10_C2 + u * (LOG10_C3 + u * (LOG10_C4 + u * LOG10_C5))));
+    (exp as f32) * 3.01029995 + poly + norm_db_c0
 }
 
 // Symmetric Logarithmic Identity: log2(A/B) = -log2(B/A) for x < 1.0
@@ -1124,10 +1131,89 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
         let fft_mag = (&raw mut MEM.fft_mag).cast::<f32>();
         let noise_floor = (&raw mut MEM.noise_floor).cast::<f32>();
         let quarter = HALF_FFT >> 1;
-        let unpack_norm_db = norm_db - 6.02059991; // absorbs the four 0.5* factors outside the loop
+        let unpack_norm_db = norm_db - 6.02059991 + LOG10_C0; // absorbs 0.5* factors + minimax c0
         let low_end = hi.min(quarter - 1);
         if lo <= low_end {
+            #[cfg(target_feature = "simd128")]
+            let mut k_cur = lo;
+            #[cfg(target_feature = "simd128")]
+            {
+                use core::arch::wasm32::{
+                    f32x4_add, f32x4_convert_i32x4, f32x4_gt, f32x4_le, f32x4_max, f32x4_mul,
+                    f32x4_neg, f32x4_splat, f32x4_sub, i32x4_shuffle, i32x4_splat, i32x4_sub,
+                    u32x4_shr, v128_and, v128_bitselect, v128_load, v128_or, v128_store,
+                };
+                let v_floor = f32x4_splat(-150.0);
+                let v_pwr_min = f32x4_splat(4e-24);
+                let v_1p5 = f32x4_splat(1.5);
+                let v_log2_10 = f32x4_splat(3.01029995);
+                let v_c1 = f32x4_splat(LOG10_C1);
+                let v_c2 = f32x4_splat(LOG10_C2);
+                let v_c3 = f32x4_splat(LOG10_C3);
+                let v_c4 = f32x4_splat(LOG10_C4);
+                let v_c5 = f32x4_splat(LOG10_C5);
+                let v_norm = f32x4_splat(unpack_norm_db);
+                let v_mant_mask = i32x4_splat(0x007F_FFFFu32 as i32);
+                let v_one_bits = i32x4_splat(0x3F80_0000u32 as i32);
+                let v_exp_bias = i32x4_splat(127);
+                let v_exp_mask = i32x4_splat(0xFF);
+                let v_n_att = f32x4_splat(n_att);
+                let v_n_rel = f32x4_splat(n_rel);
+
+                while k_cur + 3 <= low_end {
+                    let mk_base = HALF_FFT - k_cur - 3;
+                    let qk_base = QUARTER_FFT - k_cur - 3;
+                    let ar = v128_load(fft_re.add(k_cur).cast());
+                    let ai = v128_load(fft_im.add(k_cur).cast());
+                    let br = i32x4_shuffle::<3, 2, 1, 0>(
+                        v128_load(fft_re.add(mk_base).cast()),
+                        v128_load(fft_re.add(mk_base).cast()),
+                    );
+                    let bi = i32x4_shuffle::<3, 2, 1, 0>(
+                        v128_load(fft_im.add(mk_base).cast()),
+                        v128_load(fft_im.add(mk_base).cast()),
+                    );
+                    let er = f32x4_add(ar, br);
+                    let ei = f32x4_sub(ai, bi);
+                    let or = f32x4_add(ai, bi);
+                    let oi = f32x4_sub(br, ar);
+                    let wr = v128_load(cos_tbl.add(k_cur).cast());
+                    let wi_raw = v128_load(cos_tbl.add(qk_base).cast());
+                    let wi = f32x4_neg(i32x4_shuffle::<3, 2, 1, 0>(wi_raw, wi_raw));
+                    let tr = f32x4_sub(f32x4_mul(wr, or), f32x4_mul(wi, oi));
+                    let ti = f32x4_add(f32x4_mul(wr, oi), f32x4_mul(wi, or));
+                    let xkr = f32x4_add(er, tr);
+                    let xki = f32x4_add(ei, ti);
+                    let pwr = f32x4_add(f32x4_mul(xkr, xkr), f32x4_mul(xki, xki));
+                    let exp_i = i32x4_sub(v128_and(u32x4_shr(pwr, 23), v_exp_mask), v_exp_bias);
+                    let m = v128_or(v128_and(pwr, v_mant_mask), v_one_bits);
+                    let u = f32x4_sub(m, v_1p5);
+                    let mut poly = f32x4_add(f32x4_mul(u, v_c5), v_c4);
+                    poly = f32x4_add(f32x4_mul(u, poly), v_c3);
+                    poly = f32x4_add(f32x4_mul(u, poly), v_c2);
+                    poly = f32x4_add(f32x4_mul(u, poly), v_c1);
+                    poly = f32x4_mul(u, poly);
+                    let db_raw = f32x4_add(
+                        f32x4_add(f32x4_mul(f32x4_convert_i32x4(exp_i), v_log2_10), poly),
+                        v_norm,
+                    );
+                    let db_clamped = f32x4_max(db_raw, v_floor);
+                    let mask_low = f32x4_le(pwr, v_pwr_min);
+                    let db_k = v128_bitselect(v_floor, db_clamped, mask_low);
+                    v128_store(fft_mag.add(k_cur).cast(), db_k);
+                    if upd_noise {
+                        let cur_k = v128_load(noise_floor.add(k_cur).cast());
+                        let ak = v128_bitselect(v_n_att, v_n_rel, f32x4_gt(db_k, cur_k));
+                        let next_k = f32x4_add(cur_k, f32x4_mul(ak, f32x4_sub(db_k, cur_k)));
+                        v128_store(noise_floor.add(k_cur).cast(), next_k);
+                    }
+                    k_cur += 4;
+                }
+            }
+            #[cfg(not(target_feature = "simd128"))]
+            let k_cur = lo;
             if upd_noise {
+                let lo = k_cur;
                 for k in lo..=low_end {
                     let mk = HALF_FFT - k;
                     let ar = *fft_re.add(k);
@@ -1152,6 +1238,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     *noise_floor.add(k) = cur_k + ak * (db_k - cur_k);
                 }
             } else {
+                let lo = k_cur;
                 for k in lo..=low_end {
                     let mk = HALF_FFT - k;
                     let ar = *fft_re.add(k);
