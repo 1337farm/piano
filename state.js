@@ -51,6 +51,7 @@ export const Globals = {
     uiI32: null,
     uiF32: null,
     ringSab: null,
+    sabSlots: null,
     isWorkerReady: false,
     isInitializing: false,
     isLooping: false,

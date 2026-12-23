@@ -5,12 +5,36 @@
 // unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
 
 // Background DSP Web Worker: runs engine.wasm over SharedArrayBuffer,
-// signals main thread via Edge-Triggered Atomic Doorbell (Atomics.waitAsync),
+// binds UI SAB views directly from the compile-time packed `rattle_sab_layout` (RSAB v1)
+// custom section, signals main thread via Edge-Triggered Atomic Doorbell (Atomics.waitAsync),
 // and runs periodic canary-guarded PTR_HEALTH round-trip verification.
 
 const RING_SIZE = 65536;
 const RING_MASK = RING_SIZE - 1;
 const CANARY_MAGIC = 0xDEADBEEF;
+
+// Canonical RSAB v1 slot IDs (offsets decoded at runtime from `rattle_sab_layout` custom section)
+const SLOT = {
+    STATS: 1,
+    DATA_VERSION: 2,
+    DOORBELL: 3,
+    CURVE_VERSION: 4,
+    TEMPERAMENT: 5,
+    STRETCH: 6,
+    SETTINGS_VER: 7,
+    REF_PITCH: 8,
+    DSP_PARAMS: 9,
+    PURE12: 10,
+    STRETCH_MULT: 11,
+    LOCKED_MIDI: 12,
+    LOCK_WINDOW_C: 13,
+    CURVE_CMD: 14,
+    CURVE_PAYLOAD: 15,
+    HEALTH_IN: 16,
+    HEALTH_OUT: 17,
+    HEALTH_CANARY: 18,
+    HARMONICS: 19,
+};
 
 const SIMD_PROBE = new Uint8Array([
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -27,10 +51,31 @@ function supportsSimd() {
     }
 }
 
+function decodeSabSlots(mod) {
+    const secs = WebAssembly.Module.customSections(mod, 'rattle_sab_layout');
+    if (secs.length === 0) throw new Error('Missing rattle_sab_layout (RSAB v1) custom section');
+    const dv = new DataView(secs[0]);
+    const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+    const version = dv.getUint16(4, true);
+    const count = dv.getUint16(6, true);
+    if (magic !== 'RSAB' || version !== 1 || dv.byteLength !== 8 + count * 16) {
+        throw new Error(`Invalid RSAB descriptor (magic=${magic}, v=${version}, len=${dv.byteLength})`);
+    }
+    const map = {};
+    for (let i = 0; i < count; i++) {
+        const p = 8 + i * 16;
+        const id = dv.getUint32(p, true);
+        const byteOffset = dv.getUint32(p + 4, true);
+        if ((byteOffset & 3) !== 0) throw new Error(`RSAB slot ${id} offset ${byteOffset} not 4-byte aligned`);
+        map[id] = byteOffset >>> 2; // 32-bit element index in uiI32 / uiF32
+    }
+    return map;
+}
+
 let wasm = null;
+let sab = null;
 let memF32 = null;
 let memI32 = null;
-let memU32 = null;
 let uiI32 = null;
 let uiF32 = null;
 let ringCtrlI32 = null;
@@ -50,6 +95,7 @@ self.onmessage = async (e) => {
             ringF32 = new Float32Array(msg.ringSab, 64, RING_SIZE);
 
             const baseUrl = msg.wasmUrl || './engine.wasm';
+            let mod = null;
             let instance = null;
             let wasmVariant = 'scalar';
             if (baseUrl === './engine.wasm' && supportsSimd()) {
@@ -57,32 +103,35 @@ self.onmessage = async (e) => {
                     const sRes = await fetch('./engine.simd.wasm');
                     if (sRes.ok) {
                         const sBytes = await sRes.arrayBuffer();
-                        ({ instance } = await WebAssembly.instantiate(sBytes, {}));
+                        mod = await WebAssembly.compile(sBytes);
+                        instance = await WebAssembly.instantiate(mod, {});
                         wasmVariant = 'simd';
                     }
                 } catch (_) {
-                    // Graceful fallback to universal scalar MVP engine.wasm
+                    mod = null;
+                    instance = null;
                 }
             }
             if (!instance) {
                 const res = await fetch(baseUrl);
                 const bytes = await res.arrayBuffer();
-                ({ instance } = await WebAssembly.instantiate(bytes, {}));
+                mod = await WebAssembly.compile(bytes);
+                instance = await WebAssembly.instantiate(mod, {});
             }
+            sab = decodeSabSlots(mod);
             wasm = instance.exports;
 
             const buf = wasm.memory.buffer;
             memF32 = new Float32Array(buf);
             memI32 = new Int32Array(buf);
-            memU32 = new Uint32Array(buf);
 
             wasm.init();
             if (msg.sampleRate) wasm.set_sample_rate(msg.sampleRate);
             wasm.calculate_optimal_curve();
             copyStretchToUi();
 
-            Atomics.store(uiI32, 752, CANARY_MAGIC | 0);
-            self.postMessage({ type: 'READY', buildVersion: wasm.get_build_version(), wasmVariant });
+            Atomics.store(uiI32, sab[SLOT.HEALTH_CANARY], CANARY_MAGIC | 0);
+            self.postMessage({ type: 'READY', buildVersion: wasm.get_build_version(), wasmVariant, sabSlots: sab });
             running = true;
             dspLoop();
         } catch (err) {
@@ -95,44 +144,51 @@ self.onmessage = async (e) => {
 
 function copyStretchToUi() {
     const stretchIdx = wasm.get_ptr_stretch() >>> 2;
-    uiF32.set(memF32.subarray(stretchIdx, stretchIdx + 128), 200);
-    Atomics.add(uiI32, 102, 1);
+    uiF32.set(memF32.subarray(stretchIdx, stretchIdx + 128), sab[SLOT.STRETCH]);
+    Atomics.add(uiI32, sab[SLOT.CURVE_VERSION], 1);
 }
 
 function syncCommandsFromUi() {
-    const settingsVer = Atomics.load(uiI32, 400);
+    const settingsVer = Atomics.load(uiI32, sab[SLOT.SETTINGS_VER]);
     if (settingsVer !== lastSettingsVer) {
         lastSettingsVer = settingsVer;
-        // On settingsVer === 0 (pre-UI init), keep defaults if SAB slots are still zero.
-        // Once the UI bumps settingsVer > 0, respect explicit finite 0 values (e.g. grace=0, prom=0).
-        const paramOr = (idx, defVal) => {
-            const v = uiF32[idx];
+        const pBase = sab[SLOT.DSP_PARAMS];
+        const paramOr = (off, defVal) => {
+            const v = uiF32[pBase + off];
             if (settingsVer === 0) return v || defVal;
             return Number.isFinite(v) ? v : defVal;
         };
-        wasm.set_ref_pitch(uiF32[401] > 0 ? uiF32[401] : 440.0);
-        wasm.set_params(paramOr(406, 12), paramOr(407, 0.85), paramOr(408, 25), paramOr(409, 10), paramOr(410, 30) | 0);
-        wasm.set_transient_params(paramOr(411, 15), paramOr(412, 0.25));
-        wasm.set_noise_params(paramOr(413, 0.001), paramOr(414, 0.02), paramOr(415, 0.0005), paramOr(416, 0.02), paramOr(417, 0.15));
-        wasm.set_env_reset(paramOr(418, 6.0));
-        wasm.set_pure12(uiI32[440] || 0);
-        wasm.set_stretch_mult(paramOr(441, 1.0));
+        const slotOr = (id, defVal) => {
+            const v = uiF32[sab[id]];
+            if (settingsVer === 0) return v || defVal;
+            return Number.isFinite(v) ? v : defVal;
+        };
+        const refPitch = uiF32[sab[SLOT.REF_PITCH]];
+        wasm.set_ref_pitch(refPitch > 0 ? refPitch : 440.0);
+        wasm.set_params(paramOr(0, 12), paramOr(1, 0.85), paramOr(2, 25), paramOr(3, 10), paramOr(4, 30) | 0);
+        wasm.set_transient_params(paramOr(5, 15), paramOr(6, 0.25));
+        wasm.set_noise_params(paramOr(7, 0.001), paramOr(8, 0.02), paramOr(9, 0.0005), paramOr(10, 0.02), paramOr(11, 0.15));
+        wasm.set_env_reset(paramOr(12, 6.0));
+        wasm.set_pure12(uiI32[sab[SLOT.PURE12]] || 0);
+        wasm.set_stretch_mult(slotOr(SLOT.STRETCH_MULT, 1.0));
         if (typeof wasm.set_locked_midi === 'function') {
-            wasm.set_locked_midi(uiI32[442] || 0, paramOr(443, 85.0));
+            wasm.set_locked_midi(uiI32[sab[SLOT.LOCKED_MIDI]] || 0, slotOr(SLOT.LOCK_WINDOW_C, 85.0));
         }
+        const tBase = sab[SLOT.TEMPERAMENT];
         const tempIdx = wasm.get_ptr_temperament() >>> 2;
         for (let i = 0; i < 12; i++) {
-            const v = uiF32[110 + i];
+            const v = uiF32[tBase + i];
             memF32[tempIdx + i] = Number.isFinite(v) ? v : 0;
         }
         wasm.calculate_optimal_curve();
         copyStretchToUi();
     }
 
-    const curveCmd = Atomics.exchange(uiI32, 600, 0);
+    const curveCmd = Atomics.exchange(uiI32, sab[SLOT.CURVE_CMD], 0);
     if (curveCmd === 1 || curveCmd === 3) {
+        const cBase = sab[SLOT.CURVE_PAYLOAD];
         const bIdx = wasm.get_ptr_b_curve() >>> 2;
-        for (let m = 21; m <= 108; m++) memF32[bIdx + m] = uiF32[601 + m] || 0.00018;
+        for (let m = 21; m <= 108; m++) memF32[bIdx + m] = uiF32[cBase + m] || 0.00018;
         wasm.calculate_optimal_curve();
         copyStretchToUi();
     }
@@ -141,11 +197,11 @@ function syncCommandsFromUi() {
 function runHealthCheck() {
     const healthIdx = wasm.get_ptr_health() >>> 2;
     const probe = 1.25 + ((frameCounter & 15) * 0.5);
-    uiF32[750] = probe;
+    uiF32[sab[SLOT.HEALTH_IN]] = probe;
     memF32[healthIdx] = probe;
     const canaryOk = wasm.health_check();
-    uiF32[751] = memF32[healthIdx + 1];
-    Atomics.store(uiI32, 752, canaryOk === 1 ? (CANARY_MAGIC | 0) : 0);
+    uiF32[sab[SLOT.HEALTH_OUT]] = memF32[healthIdx + 1];
+    Atomics.store(uiI32, sab[SLOT.HEALTH_CANARY], canaryOk === 1 ? (CANARY_MAGIC | 0) : 0);
 }
 
 function copyRingBulk(wasmRingIdx, start, count) {
@@ -162,6 +218,10 @@ async function dspLoop() {
     const wasmRingIdx = wasm.get_ptr_ring_buf() >>> 2;
     const statsIdx = wasm.get_ptr_stats() >>> 2;
     const harmIdx = wasm.get_ptr_harmonics() >>> 2;
+    const statsOut = sab[SLOT.STATS];
+    const harmOut = sab[SLOT.HARMONICS];
+    const dataVerIdx = sab[SLOT.DATA_VERSION];
+    const doorbellIdx = sab[SLOT.DOORBELL];
 
     while (running && wasm) {
         syncCommandsFromUi();
@@ -175,17 +235,16 @@ async function dspLoop() {
             if (typeof wasm.set_hop_samples === 'function') wasm.set_hop_samples(delta);
             wasm.process_audio(head & RING_MASK);
 
-            uiI32.set(memI32.subarray(statsIdx, statsIdx + 12), 0);
-
-            uiF32.set(memF32.subarray(harmIdx, harmIdx + 48), 800);
+            uiI32.set(memI32.subarray(statsIdx, statsIdx + 12), statsOut);
+            uiF32.set(memF32.subarray(harmIdx, harmIdx + 48), harmOut);
 
             frameCounter++;
             if ((frameCounter & 15) === 0) runHealthCheck();
 
             // Monotonic DATA_VERSION bump + Edge-Triggered Atomic Doorbell (0 -> 1)
-            Atomics.add(uiI32, 100, 1);
-            if (Atomics.compareExchange(uiI32, 101, 0, 1) === 0) {
-                Atomics.notify(uiI32, 101, 1);
+            Atomics.add(uiI32, dataVerIdx, 1);
+            if (Atomics.compareExchange(uiI32, doorbellIdx, 0, 1) === 0) {
+                Atomics.notify(uiI32, doorbellIdx, 1);
             }
         }
 

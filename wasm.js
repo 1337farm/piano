@@ -11,13 +11,15 @@ import { $ } from './utils.js';
 
 export const CANARY_MAGIC = 0xDEADBEEF;
 
+const sabIdx = (id, fallback) => (Globals.sabSlots && Globals.sabSlots[id] !== undefined) ? Globals.sabSlots[id] : fallback;
+
 export function syncTensionToWasm() {
     const _uiI32 = Globals.uiI32 || (typeof window !== 'undefined' && window.uiI32);
     const _uiF32 = Globals.uiF32 || (typeof window !== 'undefined' && window.uiF32);
     const _ready = Globals.isWorkerReady || (typeof window !== 'undefined' && window.isWorkerReady);
     if (_uiI32 && _uiF32 && _ready) {
-        _uiF32.set(AppState.fullTensionMap.subarray(0, 128), 601);
-        Atomics.store(_uiI32, 600, 3);
+        _uiF32.set(AppState.fullTensionMap.subarray(0, 128), sabIdx(15, 601));
+        Atomics.store(_uiI32, sabIdx(14, 600), 3);
     }
 }
 
@@ -31,8 +33,8 @@ export function syncStretchToWasm() {
     const _uiF32 = Globals.uiF32 || (typeof window !== 'undefined' && window.uiF32);
     const _ready = Globals.isWorkerReady || (typeof window !== 'undefined' && window.isWorkerReady);
     if (_uiI32 && _uiF32 && _ready) {
-        _uiF32.set(bArray.subarray(0, 128), 601);
-        Atomics.store(_uiI32, 600, 1);
+        _uiF32.set(bArray.subarray(0, 128), sabIdx(15, 601));
+        Atomics.store(_uiI32, sabIdx(14, 600), 1);
     }
 }
 
@@ -115,9 +117,9 @@ export function syncMapToWasm() {
     }
 
     if (!AppState.fullTensionMap) AppState.fullTensionMap = new Float32Array(128);
-    Globals.uiF32.set(denseB.subarray(21, 109), 622);
+    Globals.uiF32.set(denseB.subarray(21, 109), sabIdx(15, 601) + 21);
     AppState.fullTensionMap.set(denseB.subarray(21, 109), 21);
-    if (Globals.uiI32) Atomics.store(Globals.uiI32, 600, 1);
+    if (Globals.uiI32) Atomics.store(Globals.uiI32, sabIdx(14, 600), 1);
 }
 
 export function syncSettingsToWasm() {
@@ -126,28 +128,28 @@ export function syncSettingsToWasm() {
     const _ready = Globals.isWorkerReady || (typeof window !== 'undefined' && window.isWorkerReady);
     if (!_uiI32 || !_uiF32 || !_ready) return;
 
-    _uiF32[401] = AppState.referencePitch;
+    _uiF32[sabIdx(8, 401)] = AppState.referencePitch;
 
     ['prom', 'clarity', 'subTol', 'bassSnr', 'grace', 'transThresh', 'trebleComp', 'nAtt', 'nRel', 'nHold', 'gAtt', 'gRel', 'envReset'].forEach((k, i) => {
         const sl = $(`${k}Slider`);
-        if (sl) _uiF32[406 + i] = +sl.value;
+        if (sl) _uiF32[sabIdx(9, 406) + i] = +sl.value;
     });
 
-    _uiI32[440] = AppState.isPure12th ? 1 : 0;
-    _uiF32[441] = Number.isFinite(AppState.stretchMultiplier) ? AppState.stretchMultiplier : 1.0;
-    _uiI32[442] = (AppState.isGuidedMode && AppState.guidedTarget >= 21 && AppState.guidedTarget <= 108) ? AppState.guidedTarget : 0;
-    _uiF32[443] = AppState.pitchRaiseState > 0 ? 200.0 : 85.0;
+    _uiI32[sabIdx(10, 440)] = AppState.isPure12th ? 1 : 0;
+    _uiF32[sabIdx(11, 441)] = Number.isFinite(AppState.stretchMultiplier) ? AppState.stretchMultiplier : 1.0;
+    _uiI32[sabIdx(12, 442)] = (AppState.isGuidedMode && AppState.guidedTarget >= 21 && AppState.guidedTarget <= 108) ? AppState.guidedTarget : 0;
+    _uiF32[sabIdx(13, 443)] = AppState.pitchRaiseState > 0 ? 200.0 : 85.0;
 
-    _uiF32.set(Temperaments[AppState.temperamentIdx].offsets, 110);
+    _uiF32.set(Temperaments[AppState.temperamentIdx].offsets, sabIdx(5, 110));
 
-    Atomics.add(_uiI32, 400, 1);
+    Atomics.add(_uiI32, sabIdx(7, 400), 1);
 }
 
 export function verifyMemoryHealth() {
     if (!Globals.uiF32 || !Globals.uiI32) return { ok: false, reason: 'SAB_UNINITIALIZED' };
-    const input = Globals.uiF32[750];
-    const reflected = Globals.uiF32[751];
-    const canary = (Atomics.load(Globals.uiI32, 752) >>> 0);
+    const input = Globals.uiF32[sabIdx(16, 750)];
+    const reflected = Globals.uiF32[sabIdx(17, 751)];
+    const canary = (Atomics.load(Globals.uiI32, sabIdx(18, 752)) >>> 0);
     if (canary !== CANARY_MAGIC) return { ok: false, reason: 'CANARY_CORRUPTED' };
     if (Math.abs(reflected - input * 2.0) > 1e-4) return { ok: false, reason: 'REFLECTION_MISMATCH' };
     return { ok: true, input, reflected };

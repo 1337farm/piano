@@ -233,9 +233,6 @@ fn sqrt_f32(x: f32) -> f32 {
 #[no_mangle] pub extern "C" fn get_ptr_stats() -> usize { unsafe { (&raw const MEM.stats) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_harmonics() -> usize { unsafe { (&raw const MEM.harmonics) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_stretch() -> usize { unsafe { (&raw const MEM.stretch) as usize } }
-#[no_mangle] pub extern "C" fn get_ptr_fft_re() -> usize { unsafe { (&raw const MEM.fft_re) as usize } }
-#[no_mangle] pub extern "C" fn get_ptr_fft_im() -> usize { unsafe { (&raw const MEM.fft_im) as usize } }
-#[no_mangle] pub extern "C" fn get_ptr_bitrev() -> usize { unsafe { (&raw const MEM.bitrev) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_cos() -> usize { unsafe { (&raw const MEM.cos_tbl) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_b_curve() -> usize { unsafe { (&raw const MEM.b_curve) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_temperament() -> usize { unsafe { (&raw const MEM.temperament) as usize } }

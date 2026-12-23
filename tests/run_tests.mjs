@@ -507,7 +507,7 @@ await test('unison_width metric (stats[11]) & worker/SAB stretchMultiplier + ten
   // Worker handles both curveCmd === 1 and 3 and applies stretchMultiplier from SAB slot 441
   const workerSrc = await fs.readFile(path.join(ROOT, 'worker.js'), 'utf8');
   assert.ok(workerSrc.includes('curveCmd === 1 || curveCmd === 3'), 'worker handles syncTensionToWasm cmd=3');
-  assert.ok(workerSrc.includes('set_stretch_mult(paramOr(441'), 'worker applies stretch_mult from SAB slot 441');
+  assert.ok(workerSrc.includes('set_stretch_mult(slotOr(SLOT.STRETCH_MULT'), 'worker applies stretch_mult from RSAB SLOT.STRETCH_MULT');
 
   appMod.AppState.stretchMultiplier = 1.25;
   syncSettingsToWasm();
