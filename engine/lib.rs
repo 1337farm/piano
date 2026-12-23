@@ -20,6 +20,7 @@ fn panic(_info: &PanicInfo) -> ! {
 
 const FFT_SIZE: usize = 32768;
 const HALF_FFT: usize = FFT_SIZE / 2;
+const Q4: usize = HALF_FFT >> 2;
 const RING_SIZE: usize = 65536;
 const MAX_HARMONICS: usize = 12;
 const CANARY_MAGIC: u32 = 0xDEAD_BEEF;
@@ -40,10 +41,10 @@ struct EngineMemory {
     stretch: [f32; 128],
     fft_re: [f32; HALF_FFT],
     fft_im: [f32; HALF_FFT],
-    bitrev: [u16; HALF_FFT],
+    bitrev: [u16; Q4],
     sin_tbl: [f32; HALF_FFT],
     cos_tbl: [f32; HALF_FFT],
-    hann: [f32; FFT_SIZE],
+    hann: [f32; HALF_FFT],
     b_curve: [f32; 128],
     temperament: [f32; 12],
     ring_buf: [f32; RING_SIZE],
@@ -63,10 +64,10 @@ static mut MEM: EngineMemory = EngineMemory {
     stretch: [0.0; 128],
     fft_re: [0.0; HALF_FFT],
     fft_im: [0.0; HALF_FFT],
-    bitrev: [0; HALF_FFT],
+    bitrev: [0; Q4],
     sin_tbl: [0.0; HALF_FFT],
     cos_tbl: [0.0; HALF_FFT],
-    hann: [0.0; FFT_SIZE],
+    hann: [0.0; HALF_FFT],
     b_curve: [0.0; 128],
     temperament: [0.0; 12],
     ring_buf: [0.0; RING_SIZE],
@@ -254,7 +255,7 @@ fn sqrt_f32(x: f32) -> f32 {
 #[no_mangle]
 pub extern "C" fn init() {
     unsafe {
-        for i in 0..HALF_FFT {
+        for i in 0..Q4 {
             let mut x = i as u32;
             let mut r = 0u32;
             for _ in 0..7 { r = (r << 2) | (x & 3); x >>= 2; }
@@ -267,7 +268,7 @@ pub extern "C" fn init() {
             MEM.sin_tbl[k] = -sin_f32(angle);
         }
         let h_step = 2.0 * PI / ((FFT_SIZE - 1) as f32);
-        for i in 0..FFT_SIZE {
+        for i in 0..HALF_FFT {
             MEM.hann[i] = 0.5 * (1.0 - cos_f32((i as f32) * h_step));
         }
         for i in 0..HALF_FFT {
@@ -585,21 +586,21 @@ fn perform_fft() {
             // Since bitrev is base-4 (4^7 = 16384), for k in 0..4096:
             //   bitrev[k + q*4096] = bitrev[k] + q  (q = 0..3)
             // Eliminates the entire len=4 memory pass (256 KB traffic) & cuts bitrev loads by 4x.
-            const Q4: usize = HALF_FFT >> 2;
             const S1: usize = FFT_SIZE >> 2;
             const S2: usize = FFT_SIZE >> 1;
             const S3: usize = S1 + S2;
             for k in 0..Q4 {
                 let r = *bitrev.add(k) as usize;
                 let i0 = k << 1;
+                // Symmetric half-table Hann window: indices < HALF_FFT direct, >= HALF_FFT mirrored.
                 let x0r = *unroll.add(i0) * *hann.add(i0);
                 let x0i = *unroll.add(i0 + 1) * *hann.add(i0 + 1);
                 let x1r = *unroll.add(i0 + S1) * *hann.add(i0 + S1);
                 let x1i = *unroll.add(i0 + S1 + 1) * *hann.add(i0 + S1 + 1);
-                let x2r = *unroll.add(i0 + S2) * *hann.add(i0 + S2);
-                let x2i = *unroll.add(i0 + S2 + 1) * *hann.add(i0 + S2 + 1);
-                let x3r = *unroll.add(i0 + S3) * *hann.add(i0 + S3);
-                let x3i = *unroll.add(i0 + S3 + 1) * *hann.add(i0 + S3 + 1);
+                let x2r = *unroll.add(i0 + S2) * *hann.add((FFT_SIZE - 1) - (i0 + S2));
+                let x2i = *unroll.add(i0 + S2 + 1) * *hann.add((FFT_SIZE - 1) - (i0 + S2 + 1));
+                let x3r = *unroll.add(i0 + S3) * *hann.add((FFT_SIZE - 1) - (i0 + S3));
+                let x3i = *unroll.add(i0 + S3 + 1) * *hann.add((FFT_SIZE - 1) - (i0 + S3 + 1));
 
                 let a0r = x0r + x2r;
                 let a0i = x0i + x2i;
@@ -633,18 +634,18 @@ fn perform_fft() {
             let pad_k = pad >> 1;
             let ratio = (FFT_SIZE as f32) / (active_len as f32);
             for k in 0..pad_k {
-                let rev = *bitrev.add(k) as usize;
+                let rev = (*bitrev.add(k & (Q4 - 1)) as usize) + (k >> 12);
                 *fft_re.add(rev) = 0.0;
                 *fft_im.add(rev) = 0.0;
             }
             for k in pad_k..HALF_FFT {
-                let rev = *bitrev.add(k) as usize;
+                let rev = (*bitrev.add(k & (Q4 - 1)) as usize) + (k >> 12);
                 let i2 = k << 1;
                 let j0 = i2 - pad;
-                let h0_idx = ((j0 as f32) * ratio) as usize;
-                let h1_idx = (((j0 + 1) as f32) * ratio) as usize;
-                let w0 = *hann.add(h0_idx.min(FFT_SIZE - 1));
-                let w1 = *hann.add(h1_idx.min(FFT_SIZE - 1));
+                let h0_idx = (((j0 as f32) * ratio) as usize).min(FFT_SIZE - 1);
+                let h1_idx = ((((j0 + 1) as f32) * ratio) as usize).min(FFT_SIZE - 1);
+                let w0 = *hann.add(if h0_idx < HALF_FFT { h0_idx } else { FFT_SIZE - 1 - h0_idx });
+                let w1 = *hann.add(if h1_idx < HALF_FFT { h1_idx } else { FFT_SIZE - 1 - h1_idx });
                 *fft_re.add(rev) = *unroll.add(i2) * w0;
                 *fft_im.add(rev) = *unroll.add(i2 + 1) * w1;
             }
