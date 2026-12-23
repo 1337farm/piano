@@ -1,0 +1,54 @@
+# Copyright (c) 2026 Daniel White (1337farm) — All Rights Reserved
+# SPDX-License-Identifier: LicenseRef-DanielWhite-Mandatory-Attribution-1.0
+# Canonical terms: https://github.com/1337farm/licensing
+# PUBLIC SOURCE CODE IS NOT OPEN SOURCE. Human-only non-blanket permission required;
+# unanswered requests equal denial. See LICENSE-ATTRIBUTION.md.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: WASM Gate & Test Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: WASM toolchain & RSAB v1 gate
+        run: npm run check:wasm
+
+      - name: Pure logic tests
+        run: npm run test:pure
+
+      - name: Metrology tests
+        run: npm run test:metrology
+
+      - name: Audio sample tests
+        run: npm run test:audio
+
+      - name: Stress audio tests
+        run: npm run test:stress
+
+      - name: Anti-cheat audit
+        run: npm run test:audit
