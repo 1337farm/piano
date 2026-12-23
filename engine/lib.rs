@@ -21,6 +21,7 @@ fn panic(_info: &PanicInfo) -> ! {
 const FFT_SIZE: usize = 32768;
 const HALF_FFT: usize = FFT_SIZE / 2;
 const Q4: usize = HALF_FFT >> 2;
+const QUARTER_FFT: usize = HALF_FFT >> 1;
 const RING_SIZE: usize = 65536;
 const MAX_HARMONICS: usize = 12;
 const CANARY_MAGIC: u32 = 0xDEAD_BEEF;
@@ -29,7 +30,6 @@ const CANARY_MAGIC: u32 = 0xDEAD_BEEF;
 // Quarantined, 64-byte aligned shared DSP memory layout (all zero-init in BSS so .wasm stays <20KB).
 #[repr(C, align(64))]
 struct EngineMemory {
-    unroll: [f32; FFT_SIZE],
     fft_mag: [f32; HALF_FFT],
     noise_floor: [f32; HALF_FFT],
     // stats layout (16 x 4 bytes):
@@ -42,8 +42,7 @@ struct EngineMemory {
     fft_re: [f32; HALF_FFT],
     fft_im: [f32; HALF_FFT],
     bitrev: [u16; Q4],
-    sin_tbl: [f32; HALF_FFT],
-    cos_tbl: [f32; HALF_FFT],
+    cos_tbl: [f32; QUARTER_FFT + 1],
     hann: [f32; HALF_FFT],
     b_curve: [f32; 128],
     temperament: [f32; 12],
@@ -56,7 +55,6 @@ struct EngineMemory {
 
 
 static mut MEM: EngineMemory = EngineMemory {
-    unroll: [0.0; FFT_SIZE],
     fft_mag: [0.0; HALF_FFT],
     noise_floor: [0.0; HALF_FFT],
     stats: [0.0; 16],
@@ -65,8 +63,7 @@ static mut MEM: EngineMemory = EngineMemory {
     fft_re: [0.0; HALF_FFT],
     fft_im: [0.0; HALF_FFT],
     bitrev: [0; Q4],
-    sin_tbl: [0.0; HALF_FFT],
-    cos_tbl: [0.0; HALF_FFT],
+    cos_tbl: [0.0; QUARTER_FFT + 1],
     hann: [0.0; HALF_FFT],
     b_curve: [0.0; 128],
     temperament: [0.0; 12],
@@ -233,7 +230,6 @@ fn sqrt_f32(x: f32) -> f32 {
 
 
 #[no_mangle] pub extern "C" fn get_build_version() -> i32 { 201 }
-#[no_mangle] pub extern "C" fn get_ptr_unroll() -> usize { unsafe { (&raw const MEM.unroll) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_fft_mag() -> usize { unsafe { (&raw const MEM.fft_mag) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_noise() -> usize { unsafe { (&raw const MEM.noise_floor) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_stats() -> usize { unsafe { (&raw const MEM.stats) as usize } }
@@ -242,7 +238,6 @@ fn sqrt_f32(x: f32) -> f32 {
 #[no_mangle] pub extern "C" fn get_ptr_fft_re() -> usize { unsafe { (&raw const MEM.fft_re) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_fft_im() -> usize { unsafe { (&raw const MEM.fft_im) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_bitrev() -> usize { unsafe { (&raw const MEM.bitrev) as usize } }
-#[no_mangle] pub extern "C" fn get_ptr_sin() -> usize { unsafe { (&raw const MEM.sin_tbl) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_cos() -> usize { unsafe { (&raw const MEM.cos_tbl) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_hann() -> usize { unsafe { (&raw const MEM.hann) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_b_curve() -> usize { unsafe { (&raw const MEM.b_curve) as usize } }
@@ -262,11 +257,11 @@ pub extern "C" fn init() {
             MEM.bitrev[i] = r as u16;
         }
         let step = 2.0 * PI / (FFT_SIZE as f32);
-        for k in 0..HALF_FFT {
+        for k in 0..QUARTER_FFT {
             let angle = (k as f32) * step;
             MEM.cos_tbl[k] = cos_f32(angle);
-            MEM.sin_tbl[k] = -sin_f32(angle);
         }
+        MEM.cos_tbl[QUARTER_FFT] = 0.0;
         let h_step = 2.0 * PI / ((FFT_SIZE - 1) as f32);
         for i in 0..HALF_FFT {
             MEM.hann[i] = 0.5 * (1.0 - cos_f32((i as f32) * h_step));
@@ -291,7 +286,6 @@ pub extern "C" fn init() {
         }
         for i in 0..12 { MEM.temperament[i] = 0.0; }
         for i in 0..RING_SIZE { MEM.ring_buf[i] = 0.0; }
-        for i in 0..FFT_SIZE { MEM.unroll[i] = 0.0; }
         for i in 0..16 { MEM.stats[i] = 0.0; }
         for i in 0..(MAX_HARMONICS * 4) { MEM.harmonics[i] = 0.0; }
         MEM.canary_pre = CANARY_MAGIC;
@@ -508,27 +502,18 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
     unsafe {
         let mask = RING_SIZE - 1;
         let start = ((ring_head as usize).wrapping_sub(FFT_SIZE)) & mask;
-        let unroll_p = (&raw mut MEM.unroll).cast::<f32>();
+        FRAME_START = start;
         let ring_p = (&raw const MEM.ring_buf).cast::<f32>();
-        let first = (RING_SIZE - start).min(FFT_SIZE);
-        for i in 0..first {
-            *unroll_p.add(i) = scrub_f32(*ring_p.add(start + i));
-        }
-        for i in first..FFT_SIZE {
-            *unroll_p.add(i) = scrub_f32(*ring_p.add(i - first));
-        }
 
-
-        // Onset-aware right-aligned Hann windowing: detect new hammer strikes
-        // by comparing newest 2048 samples (~46 ms) against preceding 4096 samples (~93 ms).
+        // Onset-aware right-aligned Hann windowing: read directly from ring_buf (zero 128 KB unroll copy).
         let mut sq_new = 0.0f32;
         for i in (FFT_SIZE - 2048)..FFT_SIZE {
-            let s = MEM.unroll[i];
+            let s = scrub_f32(*ring_p.add((start + i) & mask));
             sq_new += s * s;
         }
         let mut sq_prev = 0.0f32;
         for i in (FFT_SIZE - 6144)..(FFT_SIZE - 2048) {
-            let s = MEM.unroll[i];
+            let s = scrub_f32(*ring_p.add((start + i) & mask));
             sq_prev += s * s;
         }
         let mean_sq_new = sq_new * (1.0 / 2048.0);
@@ -539,7 +524,7 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
         if !active_frame {
             let mut k = 0usize;
             while k < FFT_SIZE - 6144 {
-                if MEM.unroll[k].abs() >= 1.0e-5 { active_frame = true; break; }
+                if scrub_f32(*ring_p.add((start + k) & mask)).abs() >= 1.0e-5 { active_frame = true; break; }
                 k += 16;
             }
         }
@@ -570,10 +555,17 @@ fn perform_fft() {
         let fft_re = (&raw mut MEM.fft_re).cast::<f32>();
         let fft_im = (&raw mut MEM.fft_im).cast::<f32>();
         let bitrev = (&raw const MEM.bitrev).cast::<u16>();
-        let unroll = (&raw const MEM.unroll).cast::<f32>();
+        let ring = (&raw const MEM.ring_buf).cast::<f32>();
+        let fstart = FRAME_START;
+        let rmask = RING_SIZE - 1;
         let hann = (&raw const MEM.hann).cast::<f32>();
         let cos_tbl = (&raw const MEM.cos_tbl).cast::<f32>();
-        let sin_tbl = (&raw const MEM.sin_tbl).cast::<f32>();
+        let tw_cos = |idx: usize| -> f32 {
+            if idx <= QUARTER_FFT { *cos_tbl.add(idx) } else { -*cos_tbl.add(HALF_FFT - idx) }
+        };
+        let tw_sin = |idx: usize| -> f32 {
+            if idx <= QUARTER_FFT { -*cos_tbl.add(QUARTER_FFT - idx) } else { -*cos_tbl.add(idx - QUARTER_FFT) }
+        };
         let fft_mag = (&raw mut MEM.fft_mag).cast::<f32>();
         let noise_floor = (&raw mut MEM.noise_floor).cast::<f32>();
 
@@ -593,14 +585,14 @@ fn perform_fft() {
                 let r = *bitrev.add(k) as usize;
                 let i0 = k << 1;
                 // Symmetric half-table Hann window: indices < HALF_FFT direct, >= HALF_FFT mirrored.
-                let x0r = *unroll.add(i0) * *hann.add(i0);
-                let x0i = *unroll.add(i0 + 1) * *hann.add(i0 + 1);
-                let x1r = *unroll.add(i0 + S1) * *hann.add(i0 + S1);
-                let x1i = *unroll.add(i0 + S1 + 1) * *hann.add(i0 + S1 + 1);
-                let x2r = *unroll.add(i0 + S2) * *hann.add((FFT_SIZE - 1) - (i0 + S2));
-                let x2i = *unroll.add(i0 + S2 + 1) * *hann.add((FFT_SIZE - 1) - (i0 + S2 + 1));
-                let x3r = *unroll.add(i0 + S3) * *hann.add((FFT_SIZE - 1) - (i0 + S3));
-                let x3i = *unroll.add(i0 + S3 + 1) * *hann.add((FFT_SIZE - 1) - (i0 + S3 + 1));
+                let x0r = scrub_f32(*ring.add((fstart + i0) & rmask)) * *hann.add(i0);
+                let x0i = scrub_f32(*ring.add((fstart + i0 + 1) & rmask)) * *hann.add(i0 + 1);
+                let x1r = scrub_f32(*ring.add((fstart + i0 + S1) & rmask)) * *hann.add(i0 + S1);
+                let x1i = scrub_f32(*ring.add((fstart + i0 + S1 + 1) & rmask)) * *hann.add(i0 + S1 + 1);
+                let x2r = scrub_f32(*ring.add((fstart + i0 + S2) & rmask)) * *hann.add((FFT_SIZE - 1) - (i0 + S2));
+                let x2i = scrub_f32(*ring.add((fstart + i0 + S2 + 1) & rmask)) * *hann.add((FFT_SIZE - 1) - (i0 + S2 + 1));
+                let x3r = scrub_f32(*ring.add((fstart + i0 + S3) & rmask)) * *hann.add((FFT_SIZE - 1) - (i0 + S3));
+                let x3i = scrub_f32(*ring.add((fstart + i0 + S3 + 1) & rmask)) * *hann.add((FFT_SIZE - 1) - (i0 + S3 + 1));
 
                 let a0r = x0r + x2r;
                 let a0i = x0i + x2i;
@@ -646,8 +638,8 @@ fn perform_fft() {
                 let h1_idx = ((((j0 + 1) as f32) * ratio) as usize).min(FFT_SIZE - 1);
                 let w0 = *hann.add(if h0_idx < HALF_FFT { h0_idx } else { FFT_SIZE - 1 - h0_idx });
                 let w1 = *hann.add(if h1_idx < HALF_FFT { h1_idx } else { FFT_SIZE - 1 - h1_idx });
-                *fft_re.add(rev) = *unroll.add(i2) * w0;
-                *fft_im.add(rev) = *unroll.add(i2 + 1) * w1;
+                *fft_re.add(rev) = scrub_f32(*ring.add((fstart + i2) & rmask)) * w0;
+                *fft_im.add(rev) = scrub_f32(*ring.add((fstart + i2 + 1) & rmask)) * w1;
             }
             // Radix-4 Stage len=4 for zero-padded short-window frames
             let mut i = 0usize;
@@ -684,18 +676,18 @@ fn perform_fft() {
         // Radix-4 Stage len = 16 fast path: hoist the 3 non-trivial twiddles out of the 1024-block loop
         {
             const S16: usize = FFT_SIZE / 16;
-            let w1r_1 = *cos_tbl.add(S16);
-            let w1i_1 = *sin_tbl.add(S16);
-            let w2r_1 = *cos_tbl.add(S16 * 2);
-            let w2i_1 = *sin_tbl.add(S16 * 2);
+            let w1r_1 = tw_cos(S16);
+            let w1i_1 = tw_sin(S16);
+            let w2r_1 = tw_cos(S16 * 2);
+            let w2i_1 = tw_sin(S16 * 2);
             let w3r_1 = w1r_1 * w2r_1 - w1i_1 * w2i_1;
             let w3i_1 = w1r_1 * w2i_1 + w1i_1 * w2r_1;
 
 
             let w1r_2 = w2r_1;
             let w1i_2 = w2i_1;
-            let w2r_2 = *cos_tbl.add(S16 * 4);
-            let w2i_2 = *sin_tbl.add(S16 * 4);
+            let w2r_2 = tw_cos(S16 * 4);
+            let w2i_2 = tw_sin(S16 * 4);
             let w3r_2 = w1r_2 * w2r_2 - w1i_2 * w2i_2;
             let w3i_2 = w1r_2 * w2i_2 + w1i_2 * w2r_2;
 
@@ -822,16 +814,16 @@ fn perform_fft() {
                         let i3 = i2 + q;
 
                         let w1r = f32x4(
-                            *cos_tbl.add(k),
-                            *cos_tbl.add(k + step),
-                            *cos_tbl.add(k + s2),
-                            *cos_tbl.add(k + s3),
+                            tw_cos(k),
+                            tw_cos(k + step),
+                            tw_cos(k + s2),
+                            tw_cos(k + s3),
                         );
                         let w1i = f32x4(
-                            *sin_tbl.add(k),
-                            *sin_tbl.add(k + step),
-                            *sin_tbl.add(k + s2),
-                            *sin_tbl.add(k + s3),
+                            tw_sin(k),
+                            tw_sin(k + step),
+                            tw_sin(k + s2),
+                            tw_sin(k + s3),
                         );
                         let w2r = f32x4_sub(f32x4_mul(w1r, w1r), f32x4_mul(w1i, w1i));
                         let wr_wi = f32x4_mul(w1r, w1i);
@@ -927,8 +919,8 @@ fn perform_fft() {
                     let i2 = i1 + q;
                     let i3 = i2 + q;
 
-                    let w1r = *cos_tbl.add(k);
-                    let w1i = *sin_tbl.add(k);
+                    let w1r = tw_cos(k);
+                    let w1i = tw_sin(k);
                     let w2r = w1r * w1r - w1i * w1i;
                     let wr_wi = w1r * w1i;
                     let w2i = wr_wi + wr_wi;
@@ -1018,6 +1010,7 @@ fn perform_fft() {
     }
 }
 
+static mut FRAME_START: usize = 0;
 static mut LAST_FRAME_MAX_ABS: f32 = 0.0;
 static mut LAST_UNPACK_HI: usize = 0;
 static mut LAST_NEEDED_HI: usize = 0;
@@ -1030,7 +1023,6 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
         let fft_re = (&raw const MEM.fft_re).cast::<f32>();
         let fft_im = (&raw const MEM.fft_im).cast::<f32>();
         let cos_tbl = (&raw const MEM.cos_tbl).cast::<f32>();
-        let sin_tbl = (&raw const MEM.sin_tbl).cast::<f32>();
         let fft_mag = (&raw mut MEM.fft_mag).cast::<f32>();
         let noise_floor = (&raw mut MEM.noise_floor).cast::<f32>();
         let quarter = HALF_FFT >> 1;
@@ -1049,7 +1041,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let or = ai + bi;
                     let oi = br - ar;
                     let wr = *cos_tbl.add(k);
-                    let wi = *sin_tbl.add(k);
+                    let wi = -*cos_tbl.add(QUARTER_FFT - k);
                     let tr = wr * or - wi * oi;
                     let ti = wr * oi + wi * or;
                     let xkr = er + tr;
@@ -1073,7 +1065,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let or = ai + bi;
                     let oi = br - ar;
                     let wr = *cos_tbl.add(k);
-                    let wi = *sin_tbl.add(k);
+                    let wi = -*cos_tbl.add(QUARTER_FFT - k);
                     let tr = wr * or - wi * oi;
                     let ti = wr * oi + wi * or;
                     let xkr = er + tr;
@@ -1110,7 +1102,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let or = ai + bi;
                     let oi = br - ar;
                     let wr = *cos_tbl.add(k);
-                    let wi = *sin_tbl.add(k);
+                    let wi = -*cos_tbl.add(QUARTER_FFT - k);
                     let tr = wr * or - wi * oi;
                     let ti = wr * oi + wi * or;
                     let xmr = er - tr;
@@ -1134,7 +1126,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
                     let or = ai + bi;
                     let oi = br - ar;
                     let wr = *cos_tbl.add(k);
-                    let wi = *sin_tbl.add(k);
+                    let wi = -*cos_tbl.add(QUARTER_FFT - k);
                     let tr = wr * or - wi * oi;
                     let ti = wr * oi + wi * or;
                     let xmr = er - tr;

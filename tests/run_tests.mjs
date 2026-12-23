@@ -49,7 +49,6 @@ await test('build version is 201 and init() succeeds', () => {
 
 await test('pointer alignment and non-overlapping memory layout', () => {
   const ptrs = [
-    ['unroll', wasm.get_ptr_unroll()],
     ['fft_mag', wasm.get_ptr_fft_mag()],
     ['noise', wasm.get_ptr_noise()],
     ['stats', wasm.get_ptr_stats()],
@@ -78,10 +77,10 @@ await test('noise floor initialized to -150 dB and Hann/trig tables bounded', ()
   assert.ok(Math.abs(hann[8192] - 0.5) < 1e-3, 'Hann[N/4] ~ 0.5');
   assert.ok(Math.abs(hann[16383] - 1.0) < 1e-4, 'Hann[N/2-1] ~ 1');
 
-  const sinT = new Float32Array(mem.buffer, wasm.get_ptr_sin(), 16384);
-  const cosT = new Float32Array(mem.buffer, wasm.get_ptr_cos(), 16384);
-  for (let i = 0; i < 16384; i += 511) {
-    assert.ok(sinT[i] >= -1.0001 && sinT[i] <= 1.0001);
+  const cosT = new Float32Array(mem.buffer, wasm.get_ptr_cos(), 8193);
+  assert.ok(Math.abs(cosT[0] - 1.0) < 1e-5, 'cos[0] ~ 1');
+  assert.ok(Math.abs(cosT[8192]) < 1e-5, 'cos[N/4] ~ 0');
+  for (let i = 0; i <= 8192; i += 257) {
     assert.ok(cosT[i] >= -1.0001 && cosT[i] <= 1.0001);
   }
 });
@@ -100,10 +99,11 @@ await test('canary 0xDEADBEEF integrity and health_check() * 2.0 round-trip', ()
 await test('prepare_frame() handles ring buffer wrap-around without corruption', () => {
   const ring = new Float32Array(mem.buffer, wasm.get_ptr_ring_buf(), 65536);
   for (let i = 0; i < 65536; i++) ring[i] = Math.sin(i * 0.01);
-  // Head at 1000 forces wrap across the 65536 boundary when reading 32768 samples
+  // Head at 1000 forces wrap across the 65536 boundary when reading 32768 samples directly from ring_buf
   wasm.prepare_frame(1000);
-  const unroll = new Float32Array(mem.buffer, wasm.get_ptr_unroll(), 32768);
-  assert.ok(Number.isFinite(unroll[0]) && Number.isFinite(unroll[32767]));
+  wasm.process_audio(1000);
+  const stats = new Float32Array(mem.buffer, wasm.get_ptr_stats(), 12);
+  assert.ok(Number.isFinite(stats[0]) && Number.isFinite(stats[1]));
 });
 
 await test('zero-buffer and NaN/Infinity/subnormal input scrubbing produces finite stats', () => {
