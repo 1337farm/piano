@@ -194,6 +194,7 @@ body {
 }
 .overlay-head { display: flex; justify-content: space-between; align-items: center; }
 .checklist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 6px; }
+#temp-grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
 .key-chip { background: var(--bg); color: var(--text-main); border: 1px solid var(--border); padding: 6px; border-radius: 4px; font-size: 11px; cursor: pointer; }
 .key-chip.mapped { border-color: var(--calibrated-notes); color: var(--calibrated-notes); }
 .key-chip.active-target { border-color: var(--frozen); background: rgba(6, 182, 212, 0.15); }

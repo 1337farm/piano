@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { UI_SAB_BYTES } from '../wasm.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -78,9 +79,34 @@ for (const { file, maxBytes, maxPages } of TARGETS) {
   assert.equal(ex.health_check(), 1, `${file} health_check() failed`);
   assert.ok(Math.abs(health[1] - 85.0) < 1e-4, `${file} health round-trip mismatch`);
 
+  const secs = WebAssembly.Module.customSections(mod, 'rattle_sab_layout');
+  assert.equal(secs.length, 1, `${file} missing rattle_sab_layout (RSAB v1) custom section`);
+  const dv = new DataView(secs[0]);
+  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+  assert.equal(magic, 'RSAB', `${file} bad RSAB magic`);
+  assert.equal(dv.getUint16(4, true), 1, `${file} bad RSAB version`);
+  const slotCount = dv.getUint16(6, true);
+  assert.equal(dv.byteLength, 8 + slotCount * 16, `${file} RSAB byteLength mismatch`);
+  const elemSize = [1, 1, 2, 2, 4, 4, 4, 8];
+  const ranges = [];
+  let maxEnd = 0;
+  for (let i = 0; i < slotCount; i++) {
+    const p = 8 + i * 16;
+    const off = dv.getUint32(p + 4, true);
+    const len = dv.getUint32(p + 8, true);
+    const sz = elemSize[dv.getUint8(p + 12)];
+    assert.ok(sz > 0 && off % sz === 0, `${file} RSAB slot ${i} alignment/type error`);
+    const end = off + len * sz;
+    if (end > maxEnd) maxEnd = end;
+    ranges.push([off, end]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < ranges.length; i++) assert.ok(ranges[i][0] >= ranges[i - 1][1], `${file} RSAB slot overlap`);
+  assert.equal(maxEnd, UI_SAB_BYTES, `${file} RSAB packed size ${maxEnd} B != UI_SAB_BYTES (${UI_SAB_BYTES} B)`);
+
   console.log(
     `  [PASS] ${file}: ${bytes.length.toLocaleString()} B (cap ${maxBytes.toLocaleString()} B) | ` +
-    `${pages} pages / ${pages * 64} KB (cap ${maxPages} pages) | v${ex.get_build_version()} | health=OK`,
+    `${pages} pages / ${pages * 64} KB (cap ${maxPages} pages) | v${ex.get_build_version()} | RSAB v1 (${slotCount} slots, ${maxEnd} B) | health=OK`,
   );
 }
 
