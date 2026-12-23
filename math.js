@@ -244,57 +244,75 @@ export const UiPhysics = {
 // Measures actual frame workMs & inter-frame dt during active strobe/needle motion,
 // stepping up to 90/120 Hz only with ample headroom and stepping down promptly on throttling.
 export const REFRESH_TIERS_HZ = Object.freeze([60, 90, 120]);
+const _TIER_BUDGET_MS = Object.freeze([1000 / 60, 1000 / 90, 1000 / 120]);
+const _SLOW_WORK_MS = Object.freeze([_TIER_BUDGET_MS[0] * 0.55, _TIER_BUDGET_MS[1] * 0.55, _TIER_BUDGET_MS[2] * 0.55]);
+const _SLOW_DT_MS = Object.freeze([_TIER_BUDGET_MS[0] * 1.35, _TIER_BUDGET_MS[1] * 1.35, _TIER_BUDGET_MS[2] * 1.35]);
+const _PROMOTE_WORK_MS = Object.freeze([_TIER_BUDGET_MS[1] * 0.35, _TIER_BUDGET_MS[2] * 0.35, 0]);
+const _PROMOTE_DT_MS = Object.freeze([_TIER_BUDGET_MS[0] * 1.2, _TIER_BUDGET_MS[1] * 1.2, 0]);
 
 export function createFrameGovernor({ initialHz = 90, reducedMotion = false } = {}) {
-    const startIdx = reducedMotion ? 0 : Math.max(0, REFRESH_TIERS_HZ.indexOf(initialHz));
-    let tierIdx = startIdx;
+    let tierIdx = reducedMotion ? 0 : Math.max(0, REFRESH_TIERS_HZ.indexOf(initialHz));
+    let hz = REFRESH_TIERS_HZ[tierIdx];
+    let budget = _TIER_BUDGET_MS[tierIdx];
+    let slowWork = _SLOW_WORK_MS[tierIdx];
+    let slowDt = _SLOW_DT_MS[tierIdx];
+    let promoteWork = _PROMOTE_WORK_MS[tierIdx];
+    let promoteDt = _PROMOTE_DT_MS[tierIdx];
     let lastChangeMs = -Infinity;
-    const workWin = [];
     let slowCount = 0;
     let okCount = 0;
+    let promoteStreak = 0;
+
+    function setTier(idx, nowMs) {
+        tierIdx = idx;
+        hz = REFRESH_TIERS_HZ[idx];
+        budget = _TIER_BUDGET_MS[idx];
+        slowWork = _SLOW_WORK_MS[idx];
+        slowDt = _SLOW_DT_MS[idx];
+        promoteWork = _PROMOTE_WORK_MS[idx];
+        promoteDt = _PROMOTE_DT_MS[idx];
+        lastChangeMs = nowMs;
+        slowCount = 0;
+        okCount = 0;
+        promoteStreak = 0;
+    }
 
     return {
-        get targetHz() { return REFRESH_TIERS_HZ[tierIdx]; },
-        get budgetMs() { return 1000 / REFRESH_TIERS_HZ[tierIdx]; },
+        get targetHz() { return hz; },
+        get budgetMs() { return budget; },
+        // O(1), zero-allocation hot path: scalar compares + integer counters only (no arrays, no sorts, no div).
         record(workMs, dtMs, nowMs = 0) {
-            if (reducedMotion) { tierIdx = 0; return REFRESH_TIERS_HZ[0]; }
-            const budget = 1000 / REFRESH_TIERS_HZ[tierIdx];
-            const w = Number.isFinite(workMs) && workMs >= 0 ? workMs : 0;
-            const dt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : budget;
-            workWin.push(w);
-            if (workWin.length > 16) workWin.shift();
+            if (reducedMotion) return 60;
+            const w = workMs > 0 ? workMs : 0;
+            const dt = dtMs > 0 ? dtMs : budget;
 
-            const isSlow = w > budget * 0.55 || dt > budget * 1.35;
-            if (isSlow) {
+            if (w > slowWork || dt > slowDt) {
                 slowCount++;
                 okCount = 0;
-            } else {
-                slowCount = Math.max(0, slowCount - 1);
-                okCount++;
+                promoteStreak = 0;
+                if (slowCount >= 4 && tierIdx > 0 && (nowMs - lastChangeMs) >= 1500) {
+                    setTier(tierIdx - 1, nowMs);
+                }
+                return hz;
             }
 
-            if (slowCount >= 4 && tierIdx > 0 && (nowMs - lastChangeMs) >= 1500) {
-                tierIdx--;
-                lastChangeMs = nowMs;
-                slowCount = 0;
-                okCount = 0;
-            } else if (okCount >= 24 && tierIdx < REFRESH_TIERS_HZ.length - 1 && (nowMs - lastChangeMs) >= 3000) {
-                const nextBudget = 1000 / REFRESH_TIERS_HZ[tierIdx + 1];
-                const sorted = workWin.slice().sort((a, b) => a - b);
-                const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
-                if (p95 <= nextBudget * 0.35 && dt <= budget * 1.2) {
-                    tierIdx++;
-                    lastChangeMs = nowMs;
-                    slowCount = 0;
-                    okCount = 0;
+            if (slowCount > 0) slowCount--;
+            okCount++;
+            if (tierIdx < 2) {
+                if (w <= promoteWork && dt <= promoteDt) {
+                    promoteStreak++;
+                    if (promoteStreak >= 24 && okCount >= 24 && (nowMs - lastChangeMs) >= 3000) {
+                        setTier(tierIdx + 1, nowMs);
+                    }
+                } else {
+                    promoteStreak = 0;
                 }
             }
-            return REFRESH_TIERS_HZ[tierIdx];
+            return hz;
         },
         nextDelayMs(elapsedMs = 0) {
-            const budget = 1000 / REFRESH_TIERS_HZ[tierIdx];
-            const e = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
-            return Math.max(2, Math.round(budget - e));
+            const d = budget - (elapsedMs > 0 ? elapsedMs : 0);
+            return d > 2 ? (d + 0.5) | 0 : 2;
         }
     };
 }
