@@ -721,14 +721,14 @@ fn perform_fft() {
                 let r = *bitrev.add(k) as usize;
                 let i0 = k << 1;
                 // Exact periodic Hann computed branchlessly from quarter-wave cos_tbl (zero 64 KB table).
-                let x0r = scrub_f32(*ring.add((fstart + i0) & rmask)) * (0.5 * (1.0 - *cos_tbl.add(i0)));
-                let x0i = scrub_f32(*ring.add((fstart + i0 + 1) & rmask)) * (0.5 * (1.0 - *cos_tbl.add(i0 + 1)));
-                let x1r = scrub_f32(*ring.add((fstart + i0 + S1) & rmask)) * (0.5 * (1.0 + *cos_tbl.add(HALF_FFT - (i0 + S1))));
-                let x1i = scrub_f32(*ring.add((fstart + i0 + S1 + 1) & rmask)) * (0.5 * (1.0 + *cos_tbl.add(HALF_FFT - (i0 + S1 + 1))));
-                let x2r = scrub_f32(*ring.add((fstart + i0 + S2) & rmask)) * (0.5 * (1.0 + *cos_tbl.add((i0 + S2) - HALF_FFT)));
-                let x2i = scrub_f32(*ring.add((fstart + i0 + S2 + 1) & rmask)) * (0.5 * (1.0 + *cos_tbl.add((i0 + S2 + 1) - HALF_FFT)));
-                let x3r = scrub_f32(*ring.add((fstart + i0 + S3) & rmask)) * (0.5 * (1.0 - *cos_tbl.add(FFT_SIZE - (i0 + S3))));
-                let x3i = scrub_f32(*ring.add((fstart + i0 + S3 + 1) & rmask)) * (0.5 * (1.0 - *cos_tbl.add(FFT_SIZE - (i0 + S3 + 1))));
+                let x0r = scrub_f32(*ring.add((fstart + i0) & rmask)) * (1.0 - *cos_tbl.add(i0));
+                let x0i = scrub_f32(*ring.add((fstart + i0 + 1) & rmask)) * (1.0 - *cos_tbl.add(i0 + 1));
+                let x1r = scrub_f32(*ring.add((fstart + i0 + S1) & rmask)) * (1.0 + *cos_tbl.add(HALF_FFT - (i0 + S1)));
+                let x1i = scrub_f32(*ring.add((fstart + i0 + S1 + 1) & rmask)) * (1.0 + *cos_tbl.add(HALF_FFT - (i0 + S1 + 1)));
+                let x2r = scrub_f32(*ring.add((fstart + i0 + S2) & rmask)) * (1.0 + *cos_tbl.add((i0 + S2) - HALF_FFT));
+                let x2i = scrub_f32(*ring.add((fstart + i0 + S2 + 1) & rmask)) * (1.0 + *cos_tbl.add((i0 + S2 + 1) - HALF_FFT));
+                let x3r = scrub_f32(*ring.add((fstart + i0 + S3) & rmask)) * (1.0 - *cos_tbl.add(FFT_SIZE - (i0 + S3)));
+                let x3i = scrub_f32(*ring.add((fstart + i0 + S3 + 1) & rmask)) * (1.0 - *cos_tbl.add(FFT_SIZE - (i0 + S3 + 1)));
 
                 let a0r = x0r + x2r;
                 let a0i = x0i + x2i;
@@ -772,8 +772,8 @@ fn perform_fft() {
                 let j0 = i2 - pad;
                 let h0_idx = (((j0 as f32) * ratio) as usize).min(FFT_SIZE - 1);
                 let h1_idx = ((((j0 + 1) as f32) * ratio) as usize).min(FFT_SIZE - 1);
-                let w0 = 0.5 * (1.0 - tw_cos(if h0_idx < HALF_FFT { h0_idx } else { FFT_SIZE - 1 - h0_idx }));
-                let w1 = 0.5 * (1.0 - tw_cos(if h1_idx < HALF_FFT { h1_idx } else { FFT_SIZE - 1 - h1_idx }));
+                let w0 = 1.0 - tw_cos(if h0_idx < HALF_FFT { h0_idx } else { FFT_SIZE - 1 - h0_idx });
+                let w1 = 1.0 - tw_cos(if h1_idx < HALF_FFT { h1_idx } else { FFT_SIZE - 1 - h1_idx });
                 *fft_re.add(rev) = scrub_f32(*ring.add((fstart + i2) & rmask)) * w0;
                 *fft_im.add(rev) = scrub_f32(*ring.add((fstart + i2 + 1) & rmask)) * w1;
             }
@@ -990,7 +990,7 @@ fn perform_fft() {
 
         // Unpack N/2 complex DFT Z[k] -> real DFT X[0..HALF_FFT] and convert power to dB
         // Exact power-to-dB identity: 20*log10(sqrt(p)*norm) = 10*log10(p) + 20*log10(norm)
-        const BASE_NORM_DB: f32 = -84.288398; // 20.0 * log10(2.0 / 32768.0)
+        const BASE_NORM_DB: f32 = -90.308998; // 20.0 * log10(1.0 / 32768.0); absorbs Hann 0.5*
         let norm_db = if active_len >= FFT_SIZE {
             BASE_NORM_DB
         } else {
