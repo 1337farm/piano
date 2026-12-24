@@ -776,6 +776,15 @@ await test('sub-bass m<=36 guard blocks overlapping midrange ghost locks while p
 
   // 2. Real sub-bass notes (A0, E1, C2) with realistic soundboard-attenuated f1 and
   //    strong upper partials (n=2..10, inharmonicity B) must still lock accurately.
+  function synthBassSample(t, f0, b) {
+    let s = 0;
+    for (let n = 1; n <= 10; n++) {
+      const fn = n * f0 * Math.sqrt(1.0 + b * n * n);
+      const amp = n === 1 ? 0.03 : (n <= 4 ? 0.16 : 0.12 / Math.sqrt(n - 3));
+      s += amp * Math.sin(2 * Math.PI * fn * t);
+    }
+    return s;
+  }
   const bassCases = [
     { midi: 21, f0: 27.5, b: 0.00034 },
     { midi: 28, f0: 41.203445, b: 0.00018 },
@@ -787,14 +796,7 @@ await test('sub-bass m<=36 guard blocks overlapping midrange ghost locks while p
     head = 0;
     for (let frame = 0; frame < 18; frame++) {
       for (let j = 0; j < 2048; j++) {
-        const t = (frame * 2048 + j) / sr;
-        let s = 0;
-        for (let n = 1; n <= 10; n++) {
-          const fn = n * tc.f0 * Math.sqrt(1.0 + tc.b * n * n);
-          const amp = n === 1 ? 0.03 : (n <= 4 ? 0.16 : 0.12 / Math.sqrt(n - 3));
-          s += amp * Math.sin(2 * Math.PI * fn * t);
-        }
-        ring[head & 65535] = s;
+        ring[head & 65535] = synthBassSample((frame * 2048 + j) / sr, tc.f0, tc.b);
         head++;
       }
       wasm.process_audio(head & 65535);

@@ -1863,38 +1863,62 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         // louder lower-register fundamental/partial of the same note (e.g. B4 n=7, A5 n=4, G#6 n=2).
         // Require either a strictly louder n=2 sub-fundamental, or a harmonic comb (n<=8, >=2
         // supporting lower-register partials) so lone room modes can never steal a real treble note.
+        #[inline(never)]
+        unsafe fn has_supporting_partial(
+            top_bins: *const usize,
+            top_cnt: usize,
+            j: usize,
+            best_p: usize,
+            fj: f32,
+            p_freq: f32,
+            bin_hz: f32,
+        ) -> bool {
+            let mut support = 0i32;
+            for q in 0..top_cnt {
+                if q != j && q != best_p {
+                    let fq = (*top_bins.add(q) as f32) * bin_hz;
+                    if fq > fj * 1.15 && fq < p_freq * 0.92 {
+                        let rq = fq / fj;
+                        let nq = (rq + 0.5) as i32;
+                        if nq >= 2 && nq <= 7 && (rq - (nq as f32)).abs() <= (nq as f32) * 0.035 {
+                            support += 1;
+                        }
+                    }
+                }
+            }
+            support >= 1
+        }
         {
             let p_freq = (top_bins[best_p] as f32) * bin_hz;
             if p_freq > 1800.0 {
                 let mut anchor_p = best_p;
                 let mut anchor_db = top_dbs[best_p];
                 for j in 0..top_cnt {
-                    if j == best_p { continue; }
-                    let fj = (*top_bins.as_ptr().add(j) as f32) * bin_hz;
-                    if fj < 350.0 || fj >= p_freq * 0.65 { continue; }
-                    if top_dbs[j] <= anchor_db { continue; }
-                    let ratio = p_freq / fj;
-                    let n_near = (ratio + 0.5) as i32;
-                    if n_near < 2 || n_near > 8 { continue; }
-                    if (ratio - (n_near as f32)).abs() > (n_near as f32) * 0.032 { continue; }
-                    let mut comb_ok = n_near == 2 && top_dbs[j] > top_dbs[best_p] + 1.5;
-                    if !comb_ok {
-                        let mut support = 0i32;
-                        for q in 0..top_cnt {
-                            if q == j || q == best_p { continue; }
-                            let fq = (*top_bins.as_ptr().add(q) as f32) * bin_hz;
-                            if fq <= fj * 1.15 || fq >= p_freq * 0.92 { continue; }
-                            let rq = fq / fj;
-                            let nq = (rq + 0.5) as i32;
-                            if nq >= 2 && nq <= 7 && (rq - (nq as f32)).abs() <= (nq as f32) * 0.035 {
-                                support += 1;
+                    if j != best_p {
+                        let fj = (*top_bins.as_ptr().add(j) as f32) * bin_hz;
+                        if fj >= 350.0 && fj < p_freq * 0.65 && top_dbs[j] > anchor_db {
+                            let ratio = p_freq / fj;
+                            let n_near = (ratio + 0.5) as i32;
+                            if n_near >= 2
+                                && n_near <= 8
+                                && (ratio - (n_near as f32)).abs() <= (n_near as f32) * 0.032
+                            {
+                                let comb_ok = (n_near == 2 && top_dbs[j] > top_dbs[best_p] + 1.5)
+                                    || has_supporting_partial(
+                                        top_bins.as_ptr(),
+                                        top_cnt,
+                                        j,
+                                        best_p,
+                                        fj,
+                                        p_freq,
+                                        bin_hz,
+                                    );
+                                if comb_ok {
+                                    anchor_db = top_dbs[j];
+                                    anchor_p = j;
+                                }
                             }
                         }
-                        comb_ok = support >= 1;
-                    }
-                    if comb_ok {
-                        anchor_db = top_dbs[j];
-                        anchor_p = j;
                     }
                 }
                 best_p = anchor_p;
