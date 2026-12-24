@@ -857,6 +857,54 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if (tp) tp.style.display = 'none';
             await startSystem(processPassiveLearningAndAdvance);
         };
+        const uiActions = {
+            crmDeleteSelected: (e) => CRM.deleteSelectedLibrary(e),
+            crmExport: () => CRM.exportLibrary(),
+            crmSaveNamed: () => CRM.saveToLibrary('named'),
+            crmToggleSort: () => CRM.toggleLibSort(),
+            crmToggleLibrary: (e) => CRM.toggleLibrary(e),
+            applyCustomTemp: (e) => applyCustomTemp(e),
+            clearAll: (e) => clearAll(e),
+            closeOverlay: (_e, arg) => closeOverlay(arg),
+            cycleColorTheme: (e) => cycleColorTheme(e),
+            cycleSamplingTier: (e) => cycleSamplingTier(e),
+            cycleStrobeGear: (e) => cycleStrobeGear(e),
+            cycleTemperament: (e) => cycleTemperament(e),
+            quickSave: (e) => quickSave(e),
+            resetCustomTemp: (e) => resetCustomTemp(e),
+            resetDefaults: (e) => resetDefaults(e),
+            setPitchRaise: (e, arg) => setPitchRaise(e, Number(arg)),
+            shiftGuided: (_e, arg) => shiftGuided(Number(arg)),
+            toggleAdvanced: (e) => toggleAdvanced(e),
+            toggleAutoAdvance: (e) => toggleAutoAdvance(e),
+            toggleFps: (e) => toggleFps(e),
+            toggleFreeze: (e) => toggleFreeze(e),
+            toggleGuided: (e) => toggleGuided(e),
+            toggleInhGraph: (e) => toggleInhGraph(e),
+            toggleList: (e) => toggleList(e),
+            toggleMenu: (e) => toggleMenu(e),
+            togglePure12: (e) => togglePure12(e),
+            toggleTempEditor: (e) => toggleTempEditor(e),
+            toggleTheme: (e) => toggleTheme(e),
+        };
+        document.addEventListener('click', (e) => {
+            const el = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
+            if (!el) return;
+            const fn = uiActions[el.dataset.action];
+            if (fn) fn(e, el.dataset.arg);
+        });
+        document.addEventListener('input', (e) => {
+            const el = e.target;
+            if (el && el.dataset && el.dataset.inputAction === 'crmRenderLibrary') {
+                CRM.renderLibrary();
+            }
+        });
+        document.addEventListener('change', (e) => {
+            const el = e.target;
+            if (el && el.dataset && el.dataset.changeAction === 'crmSelectAll') {
+                CRM.selectAllLibrary(el.dataset.arg, el.checked);
+            }
+        });
         window.addEventListener('click', (e) => {
             const target = e && e.target;
             let dismissed = false;
