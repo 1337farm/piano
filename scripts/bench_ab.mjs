@@ -6,7 +6,7 @@
 
 // Alternating A/B benchmark runner comparing engine.wasm (scalar) vs engine.simd.wasm (SIMD128)
 // plus decoding & verifying the compile-time packed `rattle_sab_layout` (RSAB v1) custom section.
-import fs from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -74,8 +74,8 @@ const median = (arr) => {
   return s[s.length >> 1];
 };
 
-const aBytes = fs.readFileSync(path.join(ROOT, 'engine.wasm'));
-const bBytes = fs.readFileSync(path.join(ROOT, 'engine.simd.wasm'));
+const aBytes = await readFile(path.join(ROOT, 'engine.wasm'));
+const bBytes = await readFile(path.join(ROOT, 'engine.simd.wasm'));
 const engA = makeEngine(aBytes);
 const engB = makeEngine(bBytes);
 

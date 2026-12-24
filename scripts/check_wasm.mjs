@@ -7,6 +7,7 @@
 // Automated WASM toolchain gate: enforces binary size, linear memory page cap,
 // canary/health invariants, and reports runtime SIMD128 / Relaxed-SIMD support.
 import fs from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -48,7 +49,7 @@ console.log(`Runtime: Node ${process.version} | SIMD128=${hasSimd128} | RelaxedS
 for (const { file, maxBytes, maxPages } of TARGETS) {
   const full = path.join(ROOT, file);
   assert.ok(fs.existsSync(full), `Missing WASM artifact: ${file}`);
-  const bytes = fs.readFileSync(full);
+  const bytes = await readFile(full);
   assert.ok(
     bytes.length <= maxBytes,
     `${file} size ${bytes.length} B exceeds cap ${maxBytes} B`,
