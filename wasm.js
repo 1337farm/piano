@@ -12,7 +12,14 @@ import { $ } from './utils.js';
 export const CANARY_MAGIC = 0xDEADBEEF;
 
 export const UI_SAB_BYTES = 1424; // Exact packed RSAB v1 descriptor size (21 slots, 0B padding)
-export const sabIdx = (id, fallback) => (Globals.sabSlots && Globals.sabSlots[id] !== undefined) ? Globals.sabSlots[id] : fallback;
+export const sabIdx = (id, fallback) => {
+    const idx = (Globals.sabSlots && Globals.sabSlots[id] !== undefined) ? Globals.sabSlots[id] : fallback;
+    const uiI32 = Globals.uiI32 || (typeof window !== 'undefined' && window.uiI32);
+    if (uiI32 && (idx < 0 || idx >= uiI32.length)) {
+        throw new RangeError(`SAB slot ${id} index ${idx} out of bounds for UI SAB length ${uiI32.length}`);
+    }
+    return idx;
+};
 
 export function syncTensionToWasm() {
     const _uiI32 = Globals.uiI32 || (typeof window !== 'undefined' && window.uiI32);

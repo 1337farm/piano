@@ -70,6 +70,7 @@ function decodeSabSlots(mod, bufferBytes) {
     }
     const map = {};
     const seen = new Set();
+    const ranges = [];
     for (let i = 0; i < count; i++) {
         const p = 8 + i * 16;
         const id = dv.getUint32(p, true);
@@ -92,7 +93,16 @@ function decodeSabSlots(mod, bufferBytes) {
         if (bufferBytes != null && end > bufferBytes) {
             throw new Error(`RSAB slot ${id} end ${end} exceeds UI SAB size ${bufferBytes}`);
         }
+        if ((flags & 0x01) === 0) {
+            ranges.push([byteOffset, end, id]);
+        }
         map[id] = byteOffset >>> 2; // 32-bit element index in uiI32 / uiF32
+    }
+    ranges.sort((a, b) => a[0] - b[0]);
+    for (let i = 1; i < ranges.length; i++) {
+        if (ranges[i][0] < ranges[i - 1][1]) {
+            throw new Error(`RSAB slot ${ranges[i][2]} overlaps slot ${ranges[i - 1][2]}`);
+        }
     }
     return map;
 }
