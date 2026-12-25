@@ -313,6 +313,7 @@ pub extern "C" fn init() {
 #[no_mangle] pub extern "C" fn set_sample_rate(sr: f32) { if sr >= 8000.0 && sr <= 192000.0 { unsafe { CFG.sample_rate = sr; } } }
 #[no_mangle] pub extern "C" fn set_ref_pitch(hz: f32) { if hz >= 400.0 && hz <= 480.0 { unsafe { CFG.ref_pitch = hz; } } }
 #[no_mangle] pub extern "C" fn set_params(prom: f32, clarity: f32, sub_tol: f32, bass_snr: f32, grace: i32) {
+    // SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
     unsafe {
         CFG.prominence_db = scrub_f32(prom);
         CFG.clarity_thresh = scrub_f32(clarity);
@@ -326,6 +327,7 @@ pub extern "C" fn init() {
     unsafe { CFG.trans_thresh_db = scrub_f32(thresh); CFG.treble_comp = scrub_f32(treble_comp); }
 }
 #[no_mangle] pub extern "C" fn set_noise_params(n_att: f32, n_rel: f32, n_hold: f32, g_att: f32, g_rel: f32) {
+    // SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
     unsafe {
         CFG.noise_att = scrub_f32(n_att); CFG.noise_rel = scrub_f32(n_rel);
         CFG.noise_hold = scrub_f32(n_hold); CFG.gate_att = scrub_f32(g_att); CFG.gate_rel = scrub_f32(g_rel);
@@ -340,6 +342,7 @@ pub extern "C" fn init() {
     unsafe { CFG.hop_samples = hop.clamp(64, 8192); }
 }
 #[no_mangle] pub extern "C" fn set_locked_midi(midi: i32, range_cents: f32) {
+    // SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
     unsafe {
         CFG.locked_midi = if midi >= 21 && midi <= 108 { midi } else { 0 };
         let rc = scrub_f32(range_cents);
