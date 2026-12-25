@@ -240,14 +240,17 @@ fn sqrt_f32(x: f32) -> f32 {
 
 
 #[no_mangle] pub extern "C" fn get_build_version() -> i32 { 201 }
+// SAFETY: returns static linear-memory offset of field in single-threaded WASM `MEM`.
 #[no_mangle] pub extern "C" fn get_ptr_fft_mag() -> usize { unsafe { (&raw const MEM.fft_mag) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_noise() -> usize { unsafe { (&raw const MEM.noise_floor) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_stats() -> usize { unsafe { (&raw const MEM.stats) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_harmonics() -> usize { unsafe { (&raw const MEM.harmonics) as usize } }
+// SAFETY: returns static linear-memory offset of field in single-threaded WASM `MEM`.
 #[no_mangle] pub extern "C" fn get_ptr_stretch() -> usize { unsafe { (&raw const MEM.stretch) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_cos() -> usize { unsafe { (&raw const MEM.cos_tbl) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_b_curve() -> usize { unsafe { (&raw const MEM.b_curve) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_temperament() -> usize { unsafe { (&raw const MEM.temperament) as usize } }
+// SAFETY: returns static linear-memory offset of field in single-threaded WASM `MEM`.
 #[no_mangle] pub extern "C" fn get_ptr_ring_buf() -> usize { unsafe { (&raw const MEM.ring_buf) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_health() -> usize { unsafe { (&raw const MEM.health_in) as usize } }
 #[no_mangle] pub extern "C" fn get_ptr_canary() -> usize { unsafe { (&raw const MEM.canary_pre) as usize } }
@@ -255,6 +258,7 @@ fn sqrt_f32(x: f32) -> f32 {
 
 #[no_mangle]
 pub extern "C" fn init() {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         for i in 0..Q4 {
             let mut x = i as u32;
@@ -305,6 +309,7 @@ pub extern "C" fn init() {
 }
 
 
+// SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
 #[no_mangle] pub extern "C" fn set_sample_rate(sr: f32) { if sr >= 8000.0 && sr <= 192000.0 { unsafe { CFG.sample_rate = sr; } } }
 #[no_mangle] pub extern "C" fn set_ref_pitch(hz: f32) { if hz >= 400.0 && hz <= 480.0 { unsafe { CFG.ref_pitch = hz; } } }
 #[no_mangle] pub extern "C" fn set_params(prom: f32, clarity: f32, sub_tol: f32, bass_snr: f32, grace: i32) {
@@ -317,6 +322,7 @@ pub extern "C" fn init() {
     }
 }
 #[no_mangle] pub extern "C" fn set_transient_params(thresh: f32, treble_comp: f32) {
+    // SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
     unsafe { CFG.trans_thresh_db = scrub_f32(thresh); CFG.treble_comp = scrub_f32(treble_comp); }
 }
 #[no_mangle] pub extern "C" fn set_noise_params(n_att: f32, n_rel: f32, n_hold: f32, g_att: f32, g_rel: f32) {
@@ -325,10 +331,12 @@ pub extern "C" fn init() {
         CFG.noise_hold = scrub_f32(n_hold); CFG.gate_att = scrub_f32(g_att); CFG.gate_rel = scrub_f32(g_rel);
     }
 }
+// SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
 #[no_mangle] pub extern "C" fn set_env_reset(sec: f32) { unsafe { CFG.env_reset_sec = scrub_f32(sec); } }
 #[no_mangle] pub extern "C" fn set_pure12(enabled: i32) { unsafe { CFG.pure12 = if enabled != 0 { 1 } else { 0 }; } }
 #[no_mangle] pub extern "C" fn set_stretch_mult(mult: f32) { unsafe { CFG.stretch_mult = scrub_f32(mult); } }
 #[no_mangle] pub extern "C" fn set_hop_samples(hop: i32) {
+    // SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
     unsafe { CFG.hop_samples = hop.clamp(64, 8192); }
 }
 #[no_mangle] pub extern "C" fn set_locked_midi(midi: i32, range_cents: f32) {
@@ -341,12 +349,14 @@ pub extern "C" fn init() {
 /// Indicator Freeze: when enabled (1), holds the last locked reading in `MEM.stats`
 /// instead of clearing on silence/decay so the tuner can inspect the reading hands-free.
 #[no_mangle] pub extern "C" fn set_freeze(enabled: i32) {
+    // SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
     unsafe { CFG.freeze_enabled = enabled != 0; }
 }
 /// Float the Pitch: applies a temporary global cents offset (clamped [-100, +100]) to
 /// target pitch without mutating `ref_pitch` or the saved stretch curve.
 #[no_mangle] pub extern "C" fn set_float_offset(cents: f32) {
     let c = scrub_f32(cents);
+    // SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
     unsafe { CFG.float_cents = if c >= -100.0 && c <= 100.0 { c } else { 0.0 }; }
 }
 #[no_mangle] pub extern "C" fn set_temperament_offset(note_idx: i32, cents: f32) {
@@ -364,6 +374,7 @@ fn default_b(m: usize) -> f32 {
 
 #[inline(never)]
 fn interp_b_section(keys: &[usize], lo: usize, hi: usize) {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         if keys.is_empty() {
             for m in lo..=hi { MEM.b_curve[m] = default_b(m); }
@@ -405,6 +416,7 @@ fn interp_b_section(keys: &[usize], lo: usize, hi: usize) {
 /// Returns the detected bass-break MIDI key (default 42 / F#2).
 #[no_mangle]
 pub extern "C" fn interpolate_b_curve() -> i32 {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let mut keys = [0usize; 88];
         let mut n = 0usize;
@@ -451,6 +463,7 @@ pub extern "C" fn interpolate_b_curve() -> i32 {
 #[no_mangle] pub extern "C" fn set_b_value(midi: i32, b: f32) {
     if midi >= 0 && midi < 128 {
         let clean = scrub_f32(b);
+        // SAFETY: single-threaded WASM worker owns `MEM`; index bounds checked before access.
         unsafe { MEM.b_curve[midi as usize] = if clean > 0.0 { clean } else { 0.0 }; }
     }
 }
@@ -458,6 +471,7 @@ pub extern "C" fn interpolate_b_curve() -> i32 {
 
 #[no_mangle]
 pub extern "C" fn health_check() -> i32 {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let v = scrub_f32(MEM.health_in);
         MEM.health_out = v * 2.0;
@@ -468,6 +482,7 @@ pub extern "C" fn health_check() -> i32 {
 
 #[no_mangle]
 pub extern "C" fn calculate_optimal_curve() {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let ref_hz = CFG.ref_pitch;
         let mult = CFG.stretch_mult;
@@ -598,6 +613,8 @@ pub extern "C" fn calculate_optimal_curve() {
 
 
 #[inline(always)]
+/// # Safety
+/// Single-threaded WASM caller guarantees valid non-overlapping pointers within static `MEM`/`CFG` bounds.
 unsafe fn sum_sq_ring(ring_p: *const f32, start: usize, lo: usize, hi: usize, mask: usize) -> f32 {
     #[cfg(target_feature = "simd128")]
     {
@@ -647,6 +664,7 @@ unsafe fn sum_sq_ring(ring_p: *const f32, start: usize, lo: usize, hi: usize, ma
 
 #[no_mangle]
 pub extern "C" fn prepare_frame(ring_head: i32) {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let mask = RING_SIZE - 1;
         let start = ((ring_head as usize).wrapping_sub(FFT_SIZE)) & mask;
@@ -691,6 +709,7 @@ pub extern "C" fn prepare_frame(ring_head: i32) {
 
 #[inline(never)]
 fn perform_fft() {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let fft_re = (&raw mut MEM.fft_re).cast::<f32>();
         let fft_im = (&raw mut MEM.fft_im).cast::<f32>();
@@ -1037,6 +1056,8 @@ static mut LAST_UPD_NOISE: bool = false;
 
 #[cfg(target_feature = "simd128")]
 #[inline(never)]
+/// # Safety
+/// Single-threaded WASM caller guarantees valid non-overlapping pointers within static `MEM`/`CFG` bounds.
 unsafe fn unpack_fft_scalar_tail(
     start: usize,
     end: usize,
@@ -1079,6 +1100,7 @@ unsafe fn unpack_fft_scalar_tail(
 
 #[inline(never)]
 fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, upd_noise: bool) {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let fft_re = (&raw const MEM.fft_re).cast::<f32>();
         let fft_im = (&raw const MEM.fft_im).cast::<f32>();
@@ -1364,6 +1386,7 @@ fn unpack_fft_range(lo: usize, hi: usize, norm_db: f32, n_att: f32, n_rel: f32, 
 
 #[inline(never)]
 fn refine_peak_bin(k: usize) -> f32 {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         if k == 0 || k + 1 >= HALF_FFT { return k as f32; }
         let mp = (&raw const MEM.fft_mag).cast::<f32>();
@@ -1394,6 +1417,7 @@ fn refine_peak_bin(k: usize) -> f32 {
 
 #[inline(never)]
 fn local_prominence(k: usize) -> f32 {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let p = (&raw const MEM.fft_mag).cast::<f32>();
         let db = *p.add(k);
@@ -1429,6 +1453,7 @@ fn est_piano_b(freq: f32) -> f32 {
 
 #[inline(never)]
 fn reset_no_lock() -> i32 {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         if CFG.freeze_enabled && MEM.stats[7].to_bits() >= 2 {
             return MEM.stats[7].to_bits() as i32;
@@ -1448,6 +1473,8 @@ fn reset_no_lock() -> i32 {
 }
 
 #[inline(never)]
+/// # Safety
+/// Single-threaded WASM caller guarantees valid non-overlapping pointers within static `MEM`/`CFG` bounds.
 unsafe fn eval_template_candidate(
     m: usize,
     f_et: f32,
@@ -1560,6 +1587,8 @@ unsafe fn eval_template_candidate(
 }
 
 #[inline(never)]
+/// # Safety
+/// Single-threaded WASM caller guarantees valid non-overlapping pointers within static `MEM`/`CFG` bounds.
 unsafe fn insert_peak(
     bins: *mut usize,
     dbs: *mut f32,
@@ -1596,6 +1625,8 @@ unsafe fn insert_peak(
 }
 
 #[inline(never)]
+/// # Safety
+/// Single-threaded WASM caller guarantees valid non-overlapping pointers within static `MEM`/`CFG` bounds.
 unsafe fn merge_peaks(
     top_bins: *mut usize,
     top_dbs: *mut f32,
@@ -1639,6 +1670,7 @@ fn check_sub_harm_comb(
     harm_cap: i32,
     tol_narrow_from: i32,
 ) -> (i32, i32, bool) {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let b_sub = est_piano_b(freq);
         let mut harm_hits = 0i32;
@@ -1670,6 +1702,7 @@ fn check_sub_harm_comb(
 
 #[inline(never)]
 fn find_peak_bin(lo: usize, hi: usize) -> (usize, f32) {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         let mut bk = lo;
         let mut bdb = -150.0f32;
@@ -1693,11 +1726,13 @@ fn wls_fit(sw: f32, sx: f32, sy: f32, sxx: f32, sxy: f32) -> (bool, f32, f32) {
 
 #[inline(never)]
 fn midi_to_et(midi: i32) -> f32 {
+    // SAFETY: single-threaded WASM worker owns `CFG`; callers clamp/scrub inputs.
     unsafe { CFG.ref_pitch * exp2_f32(((midi as f32) - 69.0) / 12.0) }
 }
 
 #[no_mangle]
 pub extern "C" fn process_audio(ring_head: i32) -> i32 {
+    // SAFETY: single-threaded WASM linear-memory access guarded by caller bounds checks.
     unsafe {
         if !CFG.initialized { init(); }
         prepare_frame(ring_head);
@@ -1864,6 +1899,8 @@ pub extern "C" fn process_audio(ring_head: i32) -> i32 {
         // Require either a strictly louder n=2 sub-fundamental, or a harmonic comb (n<=8, >=2
         // supporting lower-register partials) so lone room modes can never steal a real treble note.
         #[inline(never)]
+        /// # Safety
+        /// Single-threaded WASM caller guarantees valid non-overlapping pointers within static `MEM`/`CFG` bounds.
         unsafe fn has_supporting_partial(
             top_bins: *const usize,
             top_cnt: usize,
