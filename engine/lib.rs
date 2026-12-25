@@ -363,6 +363,7 @@ pub extern "C" fn init() {
     unsafe { CFG.float_cents = if c >= -100.0 && c <= 100.0 { c } else { 0.0 }; }
 }
 #[no_mangle] pub extern "C" fn set_temperament_offset(note_idx: i32, cents: f32) {
+    // SAFETY: single-threaded WASM worker owns `MEM`; `note_idx` is bounds-checked to `0..12`.
     if note_idx >= 0 && note_idx < 12 { unsafe { MEM.temperament[note_idx as usize] = scrub_f32(cents); } }
 }
 #[inline(never)]
